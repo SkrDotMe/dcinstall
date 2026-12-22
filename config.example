@@ -4,8 +4,9 @@
 
 # default (each program as it was made), midnight, nord, gruvbox, dracula,
 # solarized, ember, paper, snow, green, amber, contrast, colorblind, mono,
-# terminal, aurora, forest, candy, lagoon, neon, fjord or harvest. The key t
-# in any program changes this line.
+# terminal, aurora, forest, candy, lagoon, neon, fjord, harvest,
+# tokyo-night, catppuccin, rose-pine, slate or teletext. The key t in any
+# program changes this line.
 theme = midnight
 
 # theme = paint the background of the theme, terminal = leave it alone
