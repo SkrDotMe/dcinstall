@@ -20,6 +20,32 @@ What goes first: the command line, the program's own configuration, the shared
 settings, the default of the program. To give one program a theme of its own,
 write `theme = NAME` in its own file; `t` then changes only that.
 
+### Which program has which theme
+
+```sh
+./themes.sh
+```
+
+```
+PROGRAM    THEME          SET      FILE
+dcmon      gruvbox        shared   ~/.config/dc/config
+dcnotes    nord           own      ~/.config/dcnotes/config
+...
+Shared theme: gruvbox
+With a theme of their own: dcnotes
+```
+
+| Set | Meaning |
+|---|---|
+| `own` | the program has its own theme, so `t` in the others does not change it; take the `theme` line out of the file to follow the shared one |
+| `shared` | from the shared settings |
+| `last` | only dcamp: the theme it had last, used when nothing is shared |
+| `-` | nothing is set, so the look the program was made with |
+
+It only reads files, and needs nothing but a shell and awk. dcsaver has its own
+theme in `--palette` of the variable `DCSAVER_OPTS`. What is given on the command
+line of a program is not seen.
+
 Mistakes in the shared file are passed over without a message, because it may be
 newer than a program that reads it.
 
