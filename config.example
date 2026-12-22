@@ -1,0 +1,21 @@
+# Shared settings of the dc programs. Copy this file to ~/.config/dc/config.
+# Every line is optional. The command line and the program's own configuration
+# file go before these.
+
+# default (each program as it was made), midnight, nord, gruvbox, dracula,
+# solarized, ember, paper, snow, green, amber, contrast, colorblind, mono,
+# terminal, aurora, forest, candy, lagoon, neon, fjord or harvest. The key t
+# in any program changes this line.
+theme = midnight
+
+# theme = paint the background of the theme, terminal = leave it alone
+background = theme
+
+# none, 16, 256 or true. Leave it out to detect it for each terminal.
+#color = 256
+
+# no leaves the mouse to the terminal
+mouse = yes
+
+# yes draws with ASCII characters only
+#ascii = yes

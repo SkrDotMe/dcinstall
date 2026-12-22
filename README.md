@@ -1,0 +1,79 @@
+# dckit
+
+Shared settings, color themes and key conventions for the dc programs. One C
+header, nothing but libc.
+
+**No program needs this repository.** Each has its own copy of `dckit.h`, so it
+builds and runs alone, and the shared settings are optional too.
+
+## Shared settings
+
+```sh
+mkdir -p ~/.config/dc && cp config.example ~/.config/dc/config
+```
+
+From then on the programs have the same theme, and `t` in one of them changes it
+for all. The others follow at their next start. Without the file every program
+keeps to its own settings and saves its theme in its own file.
+
+What goes first: the command line, the program's own configuration, the shared
+settings, the default of the program. To give one program a theme of its own,
+write `theme = NAME` in its own file; `t` then changes only that.
+
+Mistakes in the shared file are passed over without a message, because it may be
+newer than a program that reads it.
+
+## Your own themes
+
+`~/.config/dc/themes/NAME.theme` with any of these. What is left out is as in
+`midnight`.
+
+```ini
+background = #101418
+panel = #181e24
+line = #2c3640
+faint = #4c5a68
+dim = #8090a0
+text = #d0d8e0
+bright = #ffffff
+accent = #60c0f0
+accent2 = #c090f0
+selection_bg = #284058
+selection_fg = #ffffff
+cool = #4080c0
+good = #70d080
+warn = #f0c060
+bad = #f06070
+series1 = #60c0f0
+```
+
+`series1` to `series8` are for charts: cyan, green, blue, purple, yellow, orange,
+deep blue and teal in most themes. The name can have letters, digits, `-` and `_`,
+and must not be that of a built-in theme.
+
+## Keys
+
+| Key | Action |
+|---|---|
+| `?`, `F1` | help |
+| `q`, `Ctrl-C` | quit |
+| `Esc` | one step back |
+| `/` | search or filter |
+| `t` | choose a theme: arrows, `j` `k` or `t` `T` show the next one, `Enter` keeps it, `Esc` cancels |
+| arrows, `j` `k`, `PgUp` `PgDn`, `Home` `End` | move |
+| `Space` | pause, where something is live |
+| `r` | refresh, where there is something to refresh |
+
+A key that a program cannot use this way is free for something else. In editors
+letters are text, so they use `Ctrl` keys, menus and `F1`.
+
+## Use in a program
+
+```c
+#define DCKIT_IMPLEMENTATION /* in one source file */
+#include "dckit.h"
+```
+
+`dckit.h` tells about the functions. After a change here run `make test` and
+`./sync.sh`, which updates the copies in the directories beside this one.
+`./sync.sh --check` only tells which ones differ.
