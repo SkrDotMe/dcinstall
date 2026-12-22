@@ -1,7 +1,7 @@
 # dckit
 
 Shared settings, color themes and key conventions for the dc programs. One C
-header, nothing but libc.
+header, nothing but libc. Only its [tests](#tests) need more.
 
 **No program needs this repository.** Each has its own copy of `dckit.h`, so it
 builds and runs alone, and the shared settings are optional too.
@@ -78,3 +78,20 @@ letters are text, so they use `Ctrl` keys, menus and `F1`; in dcnotes the theme 
 `dckit.h` tells about the functions. After a change here run `make test` and
 `./sync.sh`, which updates the copies in the directories beside this one.
 `./sync.sh --check` only tells which ones differ.
+
+### Tests
+
+`make test` needs a C compiler, make **and the libraries of AddressSanitizer and
+UndefinedBehaviorSanitizer**, which look for memory errors. Without them the linker
+says `cannot find libasan.so`. The programs themselves do not need them.
+
+| System | Install |
+|---|---|
+| Fedora, RHEL, Rocky, Alma | `sudo dnf install gcc make libasan libubsan` |
+| Debian, Ubuntu | `sudo apt install build-essential`, which has them |
+
+To run the tests without them, and without the search for memory errors:
+
+```sh
+make test CFLAGS="-O1 -g"
+```
