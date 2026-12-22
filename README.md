@@ -65,7 +65,8 @@ and must not be that of a built-in theme.
 | `r` | refresh, where there is something to refresh |
 
 A key that a program cannot use this way is free for something else. In editors
-letters are text, so they use `Ctrl` keys, menus and `F1`.
+letters are text, so they use `Ctrl` keys, menus and `F1`; in dcnotes the theme is in
+`Ctrl-P`.
 
 ## Use in a program
 
