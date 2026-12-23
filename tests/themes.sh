@@ -23,6 +23,7 @@ is dcamp nord last
 
 put $C/dc/config '# theme = ember\ntheme = gruvbox # mine\nbackground = theme\n'
 is dcmon gruvbox shared
+is dcos gruvbox shared
 is dcamp gruvbox shared
 is dcsaver gruvbox shared
 says "of their own: none"
