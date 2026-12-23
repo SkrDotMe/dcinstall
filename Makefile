@@ -7,6 +7,7 @@ test:
 	$(CC) -D_GNU_SOURCE -std=c11 $(WARN) $(CFLAGS) -o build/test tests/test.c -lm
 	./build/test
 	sh tests/themes.sh
+	sh tests/updates.sh
 
 clean:
 	rm -rf build
