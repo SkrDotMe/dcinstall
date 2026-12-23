@@ -94,6 +94,31 @@ A key that a program cannot use this way is free for something else. In editors
 letters are text, so they use `Ctrl` keys, menus and `F1`; in dcnotes the theme is in
 `Ctrl-P`.
 
+## Is everything up to date?
+
+```sh
+./updates.sh
+```
+
+```
+PROGRAM    VERSION   STATE
+dcmon      1.2.0     up to date
+dcrss      1.4.0     origin: 3 newer there
+dcedit     1.3.0     origin: 1 only here
+
+Not here: dcjson
+Need a look: dcrss
+```
+
+Compares the `main` of each server with the programs in the directories beside this
+one. The numbers are commits, because a program may change without a new version
+number. It fetches what is new but leaves your files and branches alone: to update,
+run `git pull` and `make install` in the directory of the program.
+
+It does not know whether an **installed** program was built from the newest code. It
+ends with 1 if something needs a look, and never asks for a password: a server that
+wants one is shown as `cannot be asked`.
+
 ## Use in a program
 
 ```c
