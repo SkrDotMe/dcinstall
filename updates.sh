@@ -64,7 +64,7 @@ state() { # DIRECTORY
 }
 
 tr -d '\r' < dckit.h > "$tmp/dckit.h"
-programs='dckit dcamp dcdocker dcedit dcfolio dcjson dcmon dcnotes dcprobe dcrss dcsaver dctop dcwar'
+programs='dckit dcamp dcdocker dcedit dcfolio dcjson dcmon dcnotes dcos dcprobe dcrss dcsaver dctop dcwar'
 for p in $programs; do
 	dir=../$p
 	[ $p = dckit ] && dir=.
