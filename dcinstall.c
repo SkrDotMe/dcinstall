@@ -27,7 +27,7 @@
 #define DCKIT_IMPLEMENTATION
 #include "dckit.h"
 
-#define VERSION "0.5.0"
+#define VERSION "0.5.1"
 #define SERVER "https://github.com/SkrDotMe"
 #define LEN(a) ((int)(sizeof(a) / sizeof *(a)))
 
@@ -1419,6 +1419,18 @@ static int log_role(const char *s)
 	       strstr(s, "warning:") ? DK_WARN : DK_TEXT;
 }
 
+/* Turns while a job is running; wait_events() wakes up for it. */
+#define SPIN_MS 100
+static void draw_spinner(int y, int x)
+{
+	static const uint32_t dots[] = { 0x280b, 0x2819, 0x2839, 0x2838, 0x283c,
+		0x2834, 0x2826, 0x2827, 0x2807, 0x280f };
+	int64_t k = now_ms() / SPIN_MS;
+	if (job)
+		set(y, x, unicode ? dots[k % LEN(dots)] : (uint32_t)"|/-\\"[k % 4],
+		    COL(DK_ACCENT2), KEEP, BOLD);
+}
+
 static void draw_below(int y, int h)
 {
 	const struct state *s = &st[sel];
@@ -1429,7 +1441,8 @@ static void draw_below(int y, int h)
 	for (x = 0; x < C; x++)
 		set(y, x, 0x2500, COL(DK_LINE), KEEP, 0);
 	if (busy()) {
-		put(y, 2, C, DK_ACCENT, 0, " Log ");
+		put(y, 2, C, DK_ACCENT, 0, job ? " Log   " : " Log ");
+		draw_spinner(y, 7);
 		for (int k = 0; k < h - 1 && k < log_n; k++) {
 			const char *l = log_line(log_n - imin(h - 1, log_n) + k);
 			put(y + 1 + k, 2, C - 1, log_role(l), CUT, l);
@@ -1690,6 +1703,8 @@ static void render(void)
 	fill(0, 0, C, COL(DK_PANEL));
 	put(0, put(0, 1, C, DK_ACCENT, BOLD, "dcinstall") + 2, C, DK_DIM, 0,
 	    mode == M_LOG ? "log" : "get, build and install the dc programs");
+	if (mode == M_LOG)
+		draw_spinner(0, 16);
 	for (int p = 0; p < N; p++)
 		asking += st[p].scan != 0;
 	if (asking && C > 70) {
@@ -2296,6 +2311,7 @@ static void wait_events(int keys)
 {
 	struct pollfd f[ALL + 2];
 	int who[ALL + 2], n = 0;
+	const struct timespec spin = { 0, SPIN_MS * 1000000L };
 
 	if (keys) {
 		who[n] = -1;
@@ -2310,7 +2326,7 @@ static void wait_events(int keys)
 			who[n] = p;
 			f[n++] = (struct pollfd){ st[p].fd, POLLIN, 0 };
 		}
-	if (ppoll(f, (nfds_t)n, NULL, &wait_mask) <= 0)
+	if (ppoll(f, (nfds_t)n, keys && job ? &spin : NULL, &wait_mask) <= 0)
 		return;
 	/* The keys last: they may stop a scan. */
 	for (int i = n - 1; i >= 0; i--) {
