@@ -1,0 +1,2006 @@
+/*
+ * dcinst - gets, builds and installs the dc programs
+ * SPDX-License-Identifier: MIT
+ *
+ * A list of the programs on the terminal. git, make and the compiler do the
+ * work in child processes, so the screen never waits for them:
+ *   - a scan of each program looks at its directory, its server and what is
+ *     installed, and sends a struct info through a pipe
+ *   - a job, one at a time, gets and builds a program; its output is the log
+ * Only "make install" is run with sudo, and only if the target needs it. sudo
+ * asks for the password by itself: it never goes through this program.
+ */
+#include <ctype.h>
+#include <getopt.h>
+#include <langinfo.h>
+#include <locale.h>
+#include <poll.h>
+#include <signal.h>
+#include <stdarg.h>
+#include <sys/ioctl.h>
+#include <sys/mman.h>
+#include <sys/wait.h>
+#include <termios.h>
+#include <time.h>
+#include <wchar.h>
+
+#define DCKIT_IMPLEMENTATION
+#include "dckit.h"
+
+#define VERSION "0.1.0"
+#define SERVER "https://github.com/SkrDotMe"
+#define LEN(a) ((int)(sizeof(a) / sizeof *(a)))
+
+static const struct program {
+	const char *name, *what, *needs;
+} progs[] = {
+	{ "dcamp", "Music player: MP3, Opus, Vorbis, FLAC, playlists and visualizers", NULL },
+	{ "dcdocker", "Docker: containers, images, logs, shells and live statistics", NULL },
+	{ "dcedit", "Text editor in the style of MS-DOS Edit, with today's keys", NULL },
+	{ "dcfolio", "Cryptocurrency prices, charts, holdings and price alerts",
+	  "OpenSSL files to build: libssl-dev (Debian, Ubuntu), openssl-devel (Fedora)" },
+	{ "dcjson", "JSON viewer that opens large files at once: tree, search, copy", NULL },
+	{ "dcmon", "System monitor: processor, memory, GPU, network and disks", NULL },
+	{ "dcnotes", "Markdown notes with links and tags, also for Obsidian vaults", NULL },
+	{ "dcprobe", "Network traffic: which program talks with whom, in plain words",
+	  "root rights when it watches the network" },
+	{ "dcsaver", "Screensaver: host name, text or a clock in animated themes", NULL },
+	{ "dctop", "Processes by program on a timeline that can be rewound", NULL },
+	{ "dcwar", "Statistics on Russia's war of aggression against Ukraine",
+	  "curl, to get the data" },
+};
+#define N LEN(progs)
+
+enum { NOTHING, CLONE, OTHER };             /* what is in the directory */
+enum { UNASKED, ASKED, NO_ANSWER };         /* the server */
+enum { GET = 1, INSTALL };                  /* what is wanted */
+enum { IDLE, WAITING, RUNNING, FAILED };    /* the last job */
+enum { GETTING, BUILDING, INSTALLING };     /* what the job is doing */
+
+struct info {
+	int here, built, installed, same; /* same: the built one is installed */
+	int asked, newer, ahead;
+	char version[24], date[12], next[24], next_date[12];
+	char inst_version[24], inst_date[12];
+	char branch[64], why[160];
+};
+
+static struct state {
+	struct info i;
+	int known, marked, want, job, sudo;
+	int again; /* something changed during the scan */
+	pid_t scan;
+	int fd;
+} st[N];
+
+static char dir[PATH_MAX - 64], prefix[1024], server[512], own[PATH_MAX];
+static char *const env_reset[] = { "GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE",
+	"MAKEFLAGS", "MAKELEVEL", "MFLAGS", "DESTDIR", "PREFIX" };
+/* Shared with the job: what it is doing, and if the server has answered. */
+static volatile int *phase, *answered;
+
+static int imin(int a, int b) { return a < b ? a : b; }
+static int imax(int a, int b) { return a > b ? a : b; }
+
+__attribute__((format(printf, 3, 4)))
+static int fmt(char *out, size_t size, const char *f, ...)
+{
+	va_list ap;
+	int n;
+	va_start(ap, f);
+	n = vsnprintf(out, size, f, ap);
+	va_end(ap);
+	return n >= 0 && (size_t)n < size;
+}
+
+/* -------------------------------------------------------------- processes */
+
+static sigset_t wait_mask;
+
+/* A child begins with the signals as they were. */
+static void child_signals(void)
+{
+	static const int all[] = { SIGWINCH, SIGTSTP, SIGINT, SIGTERM, SIGHUP,
+		SIGQUIT, SIGPIPE, SIGSEGV, SIGBUS, SIGABRT, SIGFPE };
+	sigset_t none;
+	for (int i = 0; i < LEN(all); i++)
+		signal(all[i], SIG_DFL);
+	sigemptyset(&none);
+	sigprocmask(SIG_SETMASK, &none, NULL);
+}
+
+static int wait_for(pid_t pid)
+{
+	int s;
+	while (waitpid(pid, &s, 0) < 0)
+		if (errno != EINTR)
+			return -1;
+	return WIFEXITED(s) ? WEXITSTATUS(s) : -1;
+}
+
+static int64_t now_ms(void)
+{
+	struct timespec t;
+	clock_gettime(CLOCK_MONOTONIC, &t);
+	return (int64_t)t.tv_sec * 1000 + t.tv_nsec / 1000000;
+}
+
+/* Runs a program and keeps the beginning of what it says, the errors as well if
+ * errors is set. Returns its status, or -1 also when it takes too long. */
+static int capture(char *const argv[], char *buf, size_t size, int errors, int seconds)
+{
+	int64_t end = now_ms() + seconds * 1000;
+	size_t n = 0;
+	int fd[2], late = 0, status;
+	pid_t pid;
+
+	*buf = 0;
+	if (pipe2(fd, O_CLOEXEC))
+		return -1;
+	pid = fork();
+	if (!pid) {
+		int null = open("/dev/null", O_RDWR);
+		dup2(null, 0);
+		dup2(fd[1], 1);
+		dup2(errors ? fd[1] : null, 2);
+		execvp(argv[0], argv);
+		_exit(127);
+	}
+	close(fd[1]);
+	while (pid > 0) {
+		struct pollfd p = { fd[0], POLLIN, 0 };
+		char b[4096];
+		int64_t left = end - now_ms();
+		ssize_t r;
+		if (left <= 0 || !poll(&p, 1, (int)left)) {
+			late = 1;
+			kill(pid, SIGTERM);
+			break;
+		}
+		r = read(fd[0], b, sizeof b);
+		if (r < 0 && errno == EINTR)
+			continue;
+		if (r <= 0)
+			break;
+		r = r < (ssize_t)(size - 1 - n) ? r : (ssize_t)(size - 1 - n);
+		memcpy(buf + n, b, (size_t)r);
+		n += (size_t)r;
+		buf[n] = 0;
+	}
+	close(fd[0]);
+	if (pid < 0)
+		return -1;
+	status = wait_for(pid);
+	return late ? -1 : status;
+}
+
+/* Only the first line, without what could disturb the screen. */
+static void first_line(char *out, size_t size, const char *s)
+{
+	size_t n = 0;
+	for (; *s && *s != '\n' && n + 1 < size; s++)
+		if ((unsigned char)*s >= 32 && *s != 127)
+			out[n++] = *s;
+	out[n] = 0;
+}
+
+/* What went wrong, from the messages of git. */
+static void reason(char *out, size_t size, const char *s)
+{
+	const char *f = strstr(s, "fatal: ");
+	first_line(out, size, f ? f + 7 : s);
+	if (!*out)
+		fmt(out, size, "no answer");
+}
+
+/* --------------------------------------------------------------- programs */
+
+/* The directory of a program. dcfolio was dctick, and its may still be. */
+static void place(int p, char *out, size_t size)
+{
+	char old[PATH_MAX];
+	fmt(out, size, "%s/%s", dir, progs[p].name);
+	if (strcmp(progs[p].name, "dcfolio") || !access(out, F_OK))
+		return;
+	fmt(old, sizeof old, "%s/dctick/.git", dir);
+	if (!access(old, F_OK))
+		fmt(out, size, "%s/dctick", dir);
+}
+
+/* The first number that looks like a version. */
+static void find_version(char *out, size_t size, const char *s)
+{
+	size_t n = 0;
+	*out = 0;
+	while (*s && !(isdigit((unsigned char)*s) &&
+	       s[strspn(s, "0123456789")] == '.'))
+		s++;
+	while (n + 1 < size && (isalnum((unsigned char)s[n]) || (s[n] && strchr(".-+", s[n])))) {
+		out[n] = s[n];
+		n++;
+	}
+	out[n] = 0;
+}
+
+/* The version and the date of a commit. */
+static void look_at(char *at, char *ref, char *version, size_t vsize, char *date, size_t dsize)
+{
+	char b[4096], *line = b;
+	char *grep[] = { "git", "-C", at, "grep", "-hE",
+		"^(#define[[:space:]]+[A-Z_]*VERSION[[:space:]]+\"[0-9]|VERSION[[:space:]]*[:?]?=[[:space:]]*[0-9])",
+		ref, "--", ":(glob)Makefile", ":(glob)*.[ch]", ":(glob)src/*.[ch]", NULL };
+	char *log[] = { "git", "-C", at, "log", "-1", "--format=%cs", ref, "--", NULL };
+
+	capture(grep, b, sizeof b, 0, 10);
+	while (line && strstr(line, "DCKIT_VERSION") == line + 8) {
+		line = strchr(line, '\n');
+		line += !!line;
+	}
+	find_version(version, vsize, line ? line : "");
+	capture(log, b, sizeof b, 0, 10);
+	first_line(date, dsize, b);
+}
+
+/* The remote to ask: the one on the chosen server, or origin, or the first. */
+static int find_remote(char *at, char *out, size_t size)
+{
+	char b[4096], *save = NULL;
+	char *argv[] = { "git", "-C", at, "remote", "-v", NULL };
+	int best = 0;
+
+	*out = 0;
+	capture(argv, b, sizeof b, 0, 10);
+	for (char *l = strtok_r(b, "\n", &save); l; l = strtok_r(NULL, "\n", &save)) {
+		char *url = strchr(l, '\t');
+		size_t n = strlen(server);
+		int good;
+		if (!url)
+			continue;
+		*url++ = 0;
+		good = !strncmp(url, server, n) && (url[n] == '/' || url[n] == ' ') ? 3 :
+		       !strcmp(l, "origin") ? 2 : 1;
+		if (good > best && *l != '-') {
+			best = good;
+			fmt(out, size, "%s", l);
+		}
+	}
+	return best;
+}
+
+static int same_files(const char *a, const char *b)
+{
+	char x[16384], y[16384];
+	FILE *f = fopen(a, "re"), *g = fopen(b, "re");
+	int same = f && g;
+	size_t n;
+	while (same) {
+		n = fread(x, 1, sizeof x, f);
+		same = n == fread(y, 1, sizeof y, g) && !memcmp(x, y, n);
+		if (!n)
+			break;
+	}
+	if (f)
+		fclose(f);
+	if (g)
+		fclose(g);
+	return same;
+}
+
+static void look_installed(int p, char *at, struct info *i)
+{
+	char bin[PATH_MAX], made[PATH_MAX + 64], b[1024];
+	char *ask[] = { bin, "--version", NULL };
+	struct stat s;
+	struct tm t;
+
+	i->installed = i->same = 0;
+	*i->inst_version = *i->inst_date = 0;
+	fmt(bin, sizeof bin, "%s/bin/%s", prefix, progs[p].name);
+	if (stat(bin, &s) || !S_ISREG(s.st_mode))
+		return;
+	i->installed = 1;
+	if (localtime_r(&s.st_mtime, &t))
+		strftime(i->inst_date, sizeof i->inst_date, "%Y-%m-%d", &t);
+	if (!capture(ask, b, sizeof b, 0, 3))
+		find_version(i->inst_version, sizeof i->inst_version, b);
+	fmt(made, sizeof made, "%s/%s", at, progs[p].name);
+	if (access(made, X_OK))
+		fmt(made, sizeof made, "%s/build/%s", at, progs[p].name);
+	i->same = same_files(bin, made);
+}
+
+/* No directory is as good as an empty one: git clones into both. */
+static int is_empty(const char *path)
+{
+	DIR *d = opendir(path);
+	struct dirent *e;
+	int n = 0;
+	if (!d)
+		return errno == ENOENT;
+	while ((e = readdir(d)))
+		n += strcmp(e->d_name, ".") && strcmp(e->d_name, "..");
+	closedir(d);
+	return !n;
+}
+
+/* All about one program, sent to fd: at once what is here, and then, if the
+ * server is asked, the same with its answer. */
+static void scan(int p, int ask, int fd)
+{
+	char at[PATH_MAX], path[PATH_MAX + 64], b[4096], remote[64], ref[96], range[128], spec[160];
+	char *head[] = { "git", "-C", at, "rev-parse", "--verify", "HEAD", NULL };
+	char *branch[] = { "git", "-C", at, "symbolic-ref", "-q", "--short", "HEAD", NULL };
+	char *fetch[] = { "git", "-C", at, "fetch", "-q", remote, spec, NULL };
+	char *count[] = { "git", "-C", at, "rev-list", "--count", "--left-right", range, "--", NULL };
+	char *fresh[] = { "make", "-C", at, "-q", NULL };
+	struct info i;
+
+	memset(&i, 0, sizeof i);
+	place(p, at, sizeof at);
+	look_installed(p, at, &i);
+	fmt(path, sizeof path, "%s/.git", at);
+	if (access(path, F_OK)) {
+		i.here = is_empty(at) ? NOTHING : OTHER;
+		goto send;
+	}
+	i.here = CLONE;
+	if (capture(head, b, sizeof b, 1, 10)) {
+		i.asked = NO_ANSWER;
+		reason(i.why, sizeof i.why, b);
+		goto send;
+	}
+	capture(branch, b, sizeof b, 0, 10);
+	first_line(i.branch, sizeof i.branch, b);
+	look_at(at, "HEAD", i.version, sizeof i.version, i.date, sizeof i.date);
+	i.built = !capture(fresh, b, sizeof b, 0, 20);
+	if (!find_remote(at, remote, sizeof remote)) {
+		i.asked = NO_ANSWER;
+		fmt(i.why, sizeof i.why, "no server");
+		goto send;
+	}
+	fmt(ref, sizeof ref, "refs/remotes/%s/main", remote);
+	fmt(range, sizeof range, "HEAD...%s", ref);
+	fmt(spec, sizeof spec, "+refs/heads/main:%s", ref);
+	for (int round = 0;; round++) {
+		if (!capture(count, b, sizeof b, 0, 10))
+			sscanf(b, "%d %d", &i.ahead, &i.newer);
+		if (i.newer)
+			look_at(at, ref, i.next, sizeof i.next, i.next_date, sizeof i.next_date);
+		if (round || !ask)
+			break;
+		if (write(fd, &i, sizeof i) != sizeof i)
+			return;
+		i.asked = ASKED;
+		if (capture(fetch, b, sizeof b, 1, 30)) {
+			i.asked = NO_ANSWER;
+			reason(i.why, sizeof i.why, b);
+		}
+	}
+send:
+	if (write(fd, &i, sizeof i) != sizeof i)
+		_exit(1);
+}
+
+static void start_scan(int p, int ask)
+{
+	int fd[2];
+	st[p].again = st[p].scan != 0;
+	if (st[p].scan || pipe2(fd, O_CLOEXEC))
+		return;
+	st[p].scan = fork();
+	if (!st[p].scan) {
+		child_signals();
+		setsid();
+		scan(p, ask, fd[1]);
+		_exit(0);
+	}
+	close(fd[1]);
+	if (st[p].scan < 0) {
+		st[p].scan = 0;
+		close(fd[0]);
+		return;
+	}
+	st[p].fd = fd[0];
+	if (ask)
+		st[p].i.asked = UNASKED;
+}
+
+static void read_scan(int p)
+{
+	struct info i;
+	ssize_t r = read(st[p].fd, &i, sizeof i);
+	if (r < 0 && errno == EINTR)
+		return;
+	if (r == sizeof i) { /* less than PIPE_BUF, so always whole */
+		if (!i.asked && i.here == CLONE) { /* not asked now: what is known */
+			i.asked = st[p].i.asked;
+			memcpy(i.why, st[p].i.why, sizeof i.why);
+		}
+		st[p].i = i;
+		st[p].known = 1;
+		return;
+	}
+	close(st[p].fd);
+	wait_for(st[p].scan);
+	st[p].scan = 0;
+	if (st[p].again)
+		start_scan(p, 0);
+}
+
+static void stop_group(pid_t pid)
+{
+	if (kill(-pid, SIGTERM))
+		kill(pid, SIGTERM);
+}
+
+static void scan_all(int ask)
+{
+	for (int p = 0; p < N; p++)
+		start_scan(p, ask);
+}
+
+/* When a setting changes, nothing that was seen is true any more. */
+static void scan_again(void)
+{
+	for (int p = 0; p < N; p++) {
+		if (st[p].scan) {
+			stop_group(st[p].scan);
+			close(st[p].fd);
+			wait_for(st[p].scan);
+			st[p].scan = 0;
+		}
+		memset(&st[p].i, 0, sizeof st[p].i);
+		st[p].known = st[p].job = st[p].again = 0;
+	}
+	scan_all(1);
+}
+
+/* Can files be made in PATH, or in the nearest directory that exists? */
+static int can_write(const char *path)
+{
+	char b[PATH_MAX];
+	fmt(b, sizeof b, "%s", path);
+	while (access(b, F_OK)) {
+		char *s = strrchr(b, '/');
+		if (!s || s == b)
+			return !access("/", W_OK);
+		*s = 0;
+	}
+	return !access(b, W_OK);
+}
+
+static int needs_root(void)
+{
+	char a[PATH_MAX], b[PATH_MAX];
+	fmt(a, sizeof a, "%s/bin", prefix);
+	fmt(b, sizeof b, "%s/share", prefix);
+	return !can_write(a) || !can_write(b);
+}
+
+/* -------------------------------------------------------------------- job */
+
+static pid_t job;
+static int job_p, job_fd = -1, stopped;
+
+/* Runs a command in the job and shows it in the log. */
+static int step(char *const argv[])
+{
+	pid_t pid;
+	printf("$");
+	for (int i = 0; argv[i]; i++)
+		printf(" %s", argv[i]);
+	printf("\n");
+	fflush(stdout);
+	pid = fork();
+	if (!pid) {
+		execvp(argv[0], argv);
+		printf("%s: %s\n", argv[0], strerror(errno));
+		fflush(stdout);
+		_exit(127);
+	}
+	return pid < 0 ? -1 : wait_for(pid);
+}
+
+static int work(int p, int install)
+{
+	char at[PATH_MAX], url[1024], jobs[32], pre[1100], remote[64], ref[96], spec[160], b[4096];
+	char *clone[] = { "git", "clone", "--", url, at, NULL };
+	char *branch[] = { "git", "-C", at, "symbolic-ref", "-q", "--short", "HEAD", NULL };
+	char *fetch[] = { "git", "-C", at, "fetch", remote, spec, NULL };
+	char *merge[] = { "git", "-C", at, "merge", "--ff-only", ref, NULL };
+	char *build[] = { "make", "-C", at, jobs, pre, NULL };
+	char *put_in[] = { "make", "-C", at, "install", pre, NULL };
+
+	place(p, at, sizeof at);
+	fmt(url, sizeof url, "%s/%s.git", server, progs[p].name);
+	fmt(jobs, sizeof jobs, "-j%ld", imax(1, (int)sysconf(_SC_NPROCESSORS_ONLN)) + 0L);
+	fmt(pre, sizeof pre, "PREFIX=%s", prefix);
+	*phase = GETTING;
+	fmt(b, sizeof b, "%s/.git", at);
+	if (access(b, F_OK)) {
+		if (step(clone))
+			return 1;
+		*answered = 1;
+	} else {
+		/* Work of the user may be here: only go forward on main. */
+		capture(branch, b, sizeof b, 0, 10);
+		b[strcspn(b, "\n")] = 0;
+		if (strcmp(b, "main")) {
+			printf("%s is on %s, not on main, so it is left as it is.\n", at,
+			       *b ? b : "no branch");
+			return 1;
+		}
+		if (!find_remote(at, remote, sizeof remote)) {
+			printf("%s has no server to get it from.\n", at);
+			return 1;
+		}
+		fmt(ref, sizeof ref, "refs/remotes/%s/main", remote);
+		fmt(spec, sizeof spec, "+refs/heads/main:%s", ref);
+		if (step(fetch)) {
+			if (!install)
+				return 1;
+			printf("The server does not answer; going on with what is here.\n");
+		} else {
+			*answered = 1;
+			if (step(merge)) {
+				printf("There are changes of your own that do not go with the new ones.\n");
+				return 1;
+			}
+		}
+	}
+	*phase = BUILDING;
+	if (step(build)) {
+		if (progs[p].needs)
+			printf("%s needs %s.\n", progs[p].name, progs[p].needs);
+		return 1;
+	}
+	if (!install)
+		return 0;
+	*phase = INSTALLING;
+	return step(put_in) != 0;
+}
+
+static void start_job(int p, int install)
+{
+	int fd[2];
+	if (pipe2(fd, O_CLOEXEC))
+		return;
+	*phase = GETTING;
+	*answered = 0;
+	stopped = 0;
+	job = fork();
+	if (!job) {
+		int null = open("/dev/null", O_RDONLY);
+		child_signals();
+		setsid();
+		dup2(null, 0);
+		dup2(fd[1], 1);
+		dup2(fd[1], 2);
+		_exit(work(p, install));
+	}
+	close(fd[1]);
+	if (job < 0) {
+		job = 0;
+		close(fd[0]);
+		st[p].job = FAILED;
+		return;
+	}
+	job_p = p;
+	job_fd = fd[0];
+	st[p].job = RUNNING;
+}
+
+/* -------------------------------------------------------------------- log */
+
+#define MAX_LOG 4000
+static char *lines[MAX_LOG]; /* a ring */
+static int log_n, log_first;
+static char part[1024];
+static size_t part_n;
+
+static const char *log_line(int i) { return lines[(log_first + i) % MAX_LOG]; }
+
+static void log_add(const char *s)
+{
+	char *c = strdup(s);
+	if (!c)
+		return;
+	if (log_n == MAX_LOG) {
+		free(lines[log_first]);
+		lines[log_first] = c;
+		log_first = (log_first + 1) % MAX_LOG;
+	} else {
+		lines[(log_first + log_n++) % MAX_LOG] = c;
+	}
+}
+
+static void log_end(void)
+{
+	part[part_n] = 0;
+	if (part_n)
+		log_add(part);
+	part_n = 0;
+}
+
+static void log_bytes(const char *s, size_t n)
+{
+	static int esc; /* inside ESC [ ... */
+	for (size_t i = 0; i < n; i++) {
+		unsigned char c = (unsigned char)s[i];
+		if (esc) {
+			esc = esc == 1 && c == '[' ? 2 : esc == 2 && (c < '@' || c > '~') ? 2 : 0;
+		} else if (c == 27) {
+			esc = 1;
+		} else if (c == '\n') {
+			log_end();
+		} else if (c == '\r') {
+			if (i + 1 < n && s[i + 1] != '\n')
+				part_n = 0; /* progress that is written over */
+		} else if (c == '\t') {
+			do
+				part[part_n++] = ' ';
+			while (part_n % 8 && part_n < sizeof part - 1);
+		} else if (c >= 32 && c != 127) {
+			part[part_n++] = (char)c;
+		}
+		if (part_n >= sizeof part - 1)
+			log_end();
+	}
+}
+
+/* ----------------------------------------------------------------- screen */
+
+enum { BOLD = 1, REV = 2, CUT = 4 };
+#define KEEP 0xff000000u
+
+struct cell { uint32_t ch, fg, bg; int attr; };
+static struct cell *front, *back;
+static int R, C, in_tui, bits, unicode, mouse = 1, paint = 1, theme_no;
+static const struct dk_theme *T;
+static struct termios saved;
+static FILE *tty_out;
+static volatile sig_atomic_t quit, resized, suspend;
+static char notice[256];
+static int notice_bad;
+
+#define COL(role) (T->c[role])
+
+static uint32_t decode(const char **s)
+{
+	const unsigned char *u = (const unsigned char *)*s;
+	int n = *u < 0x80 ? 0 : *u >= 0xc2 && *u < 0xe0 ? 1 : *u >= 0xe0 && *u < 0xf0 ? 2 :
+	        *u >= 0xf0 && *u < 0xf5 ? 3 : -1;
+	uint32_t c = n < 0 ? '?' : n ? *u & (0x3fu >> n) : *u;
+	*s += 1;
+	for (int i = 1; i <= n; i++) {
+		if ((u[i] & 0xc0) != 0x80)
+			return '?';
+		c = c << 6 | (u[i] & 0x3f);
+	}
+	*s += imax(n, 0);
+	return c < 32 || (c >= 127 && c < 160) ? '?' : c;
+}
+
+static void encode(uint32_t c)
+{
+	if (c < 0x80) {
+		putc((int)c, tty_out);
+		return;
+	}
+	if (c >= 0x10000)
+		putc((int)(0xf0 | c >> 18), tty_out);
+	if (c >= 0x800)
+		putc((int)(c >= 0x10000 ? 0x80 | (c >> 12 & 63) : 0xe0 | c >> 12), tty_out);
+	putc((int)(c >= 0x800 ? 0x80 | (c >> 6 & 63) : 0xc0 | c >> 6), tty_out);
+	putc((int)(0x80 | (c & 63)), tty_out);
+}
+
+static uint32_t to_ascii(uint32_t c)
+{
+	switch (c) {
+	case 0x2500: return '-';
+	case 0x2502: return '|';
+	case 0x2191: return '^';
+	case 0x2193: return 'v';
+	case 0x203a: return '>';
+	case 0x2713: return 'x';
+	case 0x2026: return '~';
+	}
+	return c < 128 ? c : '?';
+}
+
+static int to_16(uint32_t c)
+{
+	static const uint32_t ansi[16] = {
+		0x000000, 0xaa0000, 0x00aa00, 0xaa5500, 0x0000aa, 0xaa00aa,
+		0x00aaaa, 0xaaaaaa, 0x555555, 0xff5555, 0x55ff55, 0xffff55,
+		0x5555ff, 0xff55ff, 0x55ffff, 0xffffff
+	};
+	int best = 0;
+	for (int i = 1; i < 16; i++)
+		if (dk_distance(c, ansi[i]) < dk_distance(c, ansi[best]))
+			best = i;
+	return best;
+}
+
+static int depth(void) { return bits && T->kind == DK_TERMINAL ? 4 : bits; }
+
+static void color(uint32_t c, int bg)
+{
+	char b[32];
+	int i;
+	if (!depth())
+		return;
+	if (bg && c == COL(DK_BG) && (!paint || T->kind == DK_TERMINAL)) {
+		fputs("\033[49m", tty_out);
+	} else if (!bg && T->kind == DK_TERMINAL && (c == COL(DK_TEXT) || c == COL(DK_BRIGHT))) {
+		fputs("\033[39m", tty_out);
+	} else if (depth() == 4) {
+		i = to_16(c);
+		fprintf(tty_out, "\033[%dm", (bg ? 40 : 30) + (i < 8 ? i : i + 52));
+	} else {
+		fprintf(tty_out, "\033[%sm", dk_sgr(b, sizeof b, c, bg, depth()));
+	}
+}
+
+static void set(int y, int x, uint32_t ch, uint32_t fg, uint32_t bg, int attr)
+{
+	struct cell *c;
+	if (y < 0 || y >= R || x < 0 || x >= C)
+		return;
+	c = &back[y * C + x];
+	*c = (struct cell){ ch, fg, bg == KEEP ? c->bg : bg, attr & 3 };
+}
+
+static void fill(int y, int x, int w, uint32_t bg)
+{
+	for (int i = 0; i < w; i++)
+		set(y, x + i, ' ', COL(DK_TEXT), bg, 0);
+}
+
+/* Writes text up to the column end; returns the column after it. */
+static int put(int y, int x, int end, int role, int attr, const char *s)
+{
+	uint32_t fg = COL(role);
+	end = imin(end, C);
+	while (*s && x < end) {
+		uint32_t ch = decode(&s);
+		int w = ch < 128 ? 1 : wcwidth((wchar_t)ch);
+		if (!w)
+			continue;
+		if (w < 0)
+			w = 1;
+		if (x + w > end || (x + w == end && *s && attr & CUT)) {
+			set(y, x, 0x2026, fg, KEEP, attr);
+			return end;
+		}
+		set(y, x, ch, fg, KEEP, attr);
+		if (w == 2)
+			set(y, x + 1, 0, fg, KEEP, attr);
+		x += w;
+	}
+	return x;
+}
+
+static void present(void)
+{
+	uint32_t fg = KEEP, bg = KEEP;
+	int attr = 0, cy = -1, cx = -1;
+
+	fputs("\033[?2026h", tty_out);
+	for (int y = 0; y < R; y++)
+		for (int x = 0; x < C; x++) {
+			struct cell c = back[y * C + x], *f = &front[y * C + x];
+			if (!unicode && c.ch)
+				c.ch = to_ascii(c.ch);
+			if (!memcmp(&c, f, sizeof c))
+				continue;
+			*f = c;
+			if (!c.ch)
+				continue; /* second half of a wide character */
+			if (cy != y || cx != x)
+				fprintf(tty_out, "\033[%d;%dH", y + 1, x + 1);
+			if (c.attr != attr) {
+				fprintf(tty_out, "\033[0%s%sm", c.attr & BOLD ? ";1" : "",
+				        c.attr & REV && !depth() ? ";7" : "");
+				attr = c.attr;
+				fg = bg = KEEP;
+			}
+			if (c.fg != fg)
+				color(fg = c.fg, 0);
+			if (c.bg != bg)
+				color(bg = c.bg, 1);
+			encode(c.ch);
+			cy = y;
+			cx = x + 1;
+			if (x + 1 < C && !back[y * C + x + 1].ch) {
+				front[y * C + x + 1].ch = 1; /* always compare unequal */
+				cx++;
+			}
+		}
+	fputs("\033[0m\033[?2026l", tty_out);
+	fflush(tty_out);
+}
+
+static void resize(void)
+{
+	struct winsize ws;
+	resized = 0;
+	R = 24;
+	C = 80;
+	if (!ioctl(STDOUT_FILENO, TIOCGWINSZ, &ws) && ws.ws_row && ws.ws_col) {
+		R = imin(ws.ws_row, 500);
+		C = imin(ws.ws_col, 1000);
+	}
+	free(front);
+	free(back);
+	front = malloc((size_t)(R * C) * sizeof *front);
+	back = calloc((size_t)(R * C), sizeof *back);
+	if (!front || !back)
+		abort();
+	memset(front, 0xff, (size_t)(R * C) * sizeof *front);
+	fputs("\033[0m\033[2J", tty_out);
+}
+
+/* Also called from a signal handler: only write() and tcsetattr(). */
+static void tui_leave(void)
+{
+	static const char end[] = "\033[?1000l\033[?1006l\033[0m\033[?25h\033[?7h\033[?1049l";
+	if (!in_tui)
+		return;
+	in_tui = 0;
+	if (write(STDOUT_FILENO, end, sizeof end - 1) < 0)
+		return;
+	tcsetattr(STDIN_FILENO, TCSAFLUSH, &saved);
+}
+
+static void tui_enter(void)
+{
+	struct termios t = saved;
+	t.c_iflag &= ~(tcflag_t)(IXON | ICRNL | INLCR | ISTRIP);
+	t.c_lflag &= ~(tcflag_t)(ICANON | ECHO | IEXTEN);
+	t.c_cc[VMIN] = 0;
+	t.c_cc[VTIME] = 0;
+	in_tui = 1;
+	tcsetattr(STDIN_FILENO, TCSAFLUSH, &t);
+	fputs("\033[?1049h\033[?25l\033[?7l", tty_out);
+	if (mouse)
+		fputs("\033[?1000h\033[?1006h", tty_out);
+	resized = 1;
+}
+
+/* --------------------------------------------------------------- settings */
+
+static struct setting { const char *key, *label; char *value; size_t size; int letter; } sets[] = {
+	{ "directory", "Directory", dir, sizeof dir, 'd' },
+	{ "prefix", "Install to", prefix, sizeof prefix, 'p' },
+	{ "server", "Get from", server, sizeof server, 's' },
+};
+
+/* Checks and takes a value for a setting. Returns NULL or what is wrong. */
+static const char *take(const struct setting *s, const char *v)
+{
+	char b[PATH_MAX];
+	const char *home = getenv("HOME");
+	size_t n;
+
+	while (*v == ' ')
+		v++;
+	if (!fmt(b, sizeof b, "%s%s", *v == '~' && (!v[1] || v[1] == '/') && home ? home : "",
+	         *v == '~' && (!v[1] || v[1] == '/') && home ? v + 1 : v))
+		return "too long";
+	n = strlen(b);
+	while (n > 1 && (b[n - 1] == '/' || b[n - 1] == ' '))
+		b[--n] = 0;
+	if (n >= s->size)
+		return "too long";
+	for (size_t i = 0; i < n; i++)
+		if ((unsigned char)b[i] < 32 || b[i] == 127)
+			return "has a character that cannot be used";
+	if (s->value == server) {
+		if (strncmp(b, "https://", 8) && strncmp(b, "http://", 7) && strncmp(b, "ssh://", 6) &&
+		    strncmp(b, "git@", 4) && *b != '/')
+			return "must begin with https://, http://, ssh://, git@ or /";
+		if (strchr(b, ' '))
+			return "must not have spaces";
+	} else if (*b != '/') {
+		return "must begin with / or ~";
+	}
+	/* The makefiles give the prefix to a shell as it is. */
+	if (s->value == prefix && strspn(b, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ"
+	                                    "0123456789/._+-") != n)
+		return "can have only letters, digits and / . _ + -";
+	memcpy(s->value, b, n + 1);
+	return NULL;
+}
+
+/* A path as the user would write it. */
+static const char *tilde(const char *v)
+{
+	static char b[PATH_MAX];
+	const char *home = getenv("HOME");
+	size_t n = home ? strlen(home) : 0;
+	if (n > 1 && !strncmp(v, home, n) && (!v[n] || v[n] == '/'))
+		fmt(b, sizeof b, "~%s", v + n);
+	else
+		fmt(b, sizeof b, "%s", v);
+	return b;
+}
+
+static void default_dir(void)
+{
+	char b[PATH_MAX], c[PATH_MAX + 16];
+	ssize_t n = readlink("/proc/self/exe", b, sizeof b - 1);
+	char *s;
+
+	/* Run from the clone of dckit: the others belong beside it. */
+	if (n > 0) {
+		b[n] = 0;
+		if ((s = strrchr(b, '/')))
+			*s = 0;
+		fmt(c, sizeof c, "%s/dckit.h", b);
+		if (!access(c, F_OK) && (s = strrchr(b, '/')) && s != b) {
+			*s = 0;
+			if (!take(&sets[0], b))
+				return;
+		}
+	}
+	if (take(&sets[0], "~/src"))
+		take(&sets[0], "/usr/local/src");
+}
+
+/* ------------------------------------------------------------------- view */
+
+enum { M_LIST, M_EDIT, M_THEME, M_LOG, M_HELP };
+static int mode, sel, top, log_top, editing, theme_was;
+static int list_y, list_h, row_h = 1;
+static char input[PATH_MAX];
+
+__attribute__((format(printf, 2, 3)))
+static void say(int is_bad, const char *f, ...)
+{
+	va_list ap;
+	va_start(ap, f);
+	vsnprintf(notice, sizeof notice, f, ap);
+	va_end(ap);
+	notice_bad = is_bad;
+}
+
+static const char *state_of(int p, int *role, char *b, size_t size)
+{
+	static const char *const doing[] = { "getting…", "building…", "installing…" };
+	const struct state *s = &st[p];
+	const struct info *i = &s->i;
+
+	*role = DK_ACCENT;
+	if (s->job == RUNNING)
+		return doing[*phase];
+	if (s->job == WAITING)
+		return "waiting";
+	*role = DK_BAD;
+	if (s->job == FAILED)
+		return "failed, see l";
+	*role = DK_DIM;
+	if (!s->known)
+		return "looking…";
+	if (i->here == NOTHING)
+		return i->installed ? "installed, no source here" : "not here";
+	*role = DK_WARN;
+	if (i->here == OTHER)
+		return "not a git clone";
+	if (i->newer) {
+		fmt(b, size, "update: %d commit%s", i->newer, i->newer > 1 ? "s" : "");
+		return b;
+	}
+	if (strcmp(i->branch, "main")) {
+		fmt(b, size, "on %s", *i->branch ? i->branch : "no branch");
+		return b;
+	}
+	if (!i->built)
+		return "not built";
+	*role = DK_ACCENT;
+	if (!i->installed)
+		return "built, not installed";
+	*role = DK_WARN;
+	if (!i->same)
+		return "other build installed";
+	*role = i->asked == NO_ANSWER ? DK_DIM : DK_GOOD;
+	return i->asked == NO_ANSWER ? "server not reached" :
+	       i->asked == UNASKED ? "installed" : "up to date";
+}
+
+static struct column { const char *name; int w, from; } cols[] = {
+	{ "PROGRAM", 10, 0 }, { "VERSION", 9, 0 }, { "UPDATED", 12, 0 },
+	{ "NEWEST", 9, 76 }, { "INSTALLED", 11, 0 }, { "ON", 12, 0 }, { "STATE", 26, 0 },
+};
+
+static void cell_text(int p, int col, int *role, char *b, size_t size)
+{
+	const struct info *i = &st[p].i;
+	const char *s = "";
+	char state[96];
+
+	*role = DK_TEXT;
+	switch (col) {
+	case 0: s = progs[p].name; *role = DK_BRIGHT; break;
+	case 1: s = i->version; break;
+	case 2: s = i->date; *role = DK_DIM; break;
+	case 3:
+		s = i->newer ? i->next : i->asked == ASKED ? i->version : "";
+		*role = i->newer ? DK_WARN : DK_DIM;
+		break;
+	case 4: s = i->installed && !*i->inst_version ? "yes" : i->inst_version; break;
+	case 5: s = i->inst_date; *role = DK_DIM; break;
+	case 6: s = state_of(p, role, state, sizeof state); break;
+	}
+	if (!*s && st[p].known) {
+		s = "-";
+		*role = DK_FAINT;
+	}
+	fmt(b, size, "%s", s);
+}
+
+static int busy(void)
+{
+	int n = job != 0;
+	for (int p = 0; p < N; p++)
+		n += st[p].want != 0;
+	return n;
+}
+
+static void draw_settings(void)
+{
+	int root = needs_root();
+	for (int k = 0; k < LEN(sets); k++) {
+		char key[2] = { (char)sets[k].letter, 0 };
+		int x, y = 2 + k, on = mode == M_EDIT && editing == k;
+		put(y, 2, 4, DK_ACCENT, BOLD, key);
+		put(y, 4, 16, DK_DIM, 0, sets[k].label);
+		if (on) {
+			const char *s = input;
+			int over = (int)strlen(input) - (C - 20);
+			fill(y, 16, C - 18, COL(DK_PANEL));
+			while (over-- > 0 && *s)
+				s++;
+			while ((*s & 0xc0) == 0x80)
+				s++;
+			x = put(y, 16, C - 3, DK_BRIGHT, 0, s);
+			set(y, x, ' ', COL(DK_BG), COL(DK_ACCENT), REV);
+			continue;
+		}
+		x = put(y, 16, C - 1, DK_TEXT, CUT, tilde(sets[k].value));
+		if (sets[k].value == prefix && root)
+			put(y, x + 2, C - 1, DK_WARN, 0, "asks for the password of sudo");
+	}
+}
+
+static void draw_list(void)
+{
+	char b[160];
+	int x, role, y = list_y;
+
+	x = 6;
+	for (int c = 0; c < LEN(cols); c++) {
+		if (C < cols[c].from)
+			continue;
+		put(y - 1, x, x + cols[c].w - 1, DK_DIM, 0, cols[c].name);
+		x += cols[c].w;
+	}
+	for (int p = top; p < N && y + row_h <= list_y + list_h; p++, y += row_h) {
+		int on = p == sel, attr = on ? REV : 0;
+		for (int k = 0; k < row_h; k++)
+			fill(y + k, 0, C, COL(on ? DK_SEL_BG : DK_BG));
+		if (on && !depth())
+			for (x = 0; x < C; x++)
+				set(y, x, ' ', 0, KEEP, REV);
+		put(y, 1, 5, st[p].marked ? DK_ACCENT : on ? DK_SEL_FG : DK_FAINT, attr | BOLD,
+		    st[p].marked ? "[✓]" : "[ ]");
+		x = 6;
+		for (int c = 0; c < LEN(cols); c++) {
+			if (C < cols[c].from)
+				continue;
+			cell_text(p, c, &role, b, sizeof b);
+			if (on && (role == DK_DIM || role == DK_FAINT || role == DK_TEXT || !c))
+				role = DK_SEL_FG;
+			put(y, x, x + cols[c].w - 1, role, attr | CUT | (c ? 0 : BOLD), b);
+			x += cols[c].w;
+		}
+		if (row_h > 1)
+			put(y + 1, 6, C - 1, on ? DK_SEL_FG : DK_DIM, CUT, progs[p].what);
+	}
+	if (top)
+		put(list_y - 1, C - 2, C, DK_ACCENT, 0, "↑");
+	if (top + list_h / row_h < N)
+		put(list_y + list_h, C - 2, C, DK_ACCENT, 0, "↓");
+}
+
+static int log_role(const char *s)
+{
+	return *s == '$' ? DK_ACCENT : *s == '=' ? DK_BRIGHT :
+	       strstr(s, "error:") || strstr(s, "fatal:") || strstr(s, "***") ? DK_BAD :
+	       strstr(s, "warning:") ? DK_WARN : DK_TEXT;
+}
+
+static void draw_below(int y, int h)
+{
+	const struct state *s = &st[sel];
+	const struct info *i = &s->i;
+	char b[PATH_MAX + 64], at[PATH_MAX];
+
+	for (int x = 0; x < C; x++)
+		set(y, x, 0x2500, COL(DK_LINE), KEEP, 0);
+	if (busy()) {
+		put(y, 2, C, DK_ACCENT, 0, " Log ");
+		for (int k = 0; k < h - 1 && k < log_n; k++) {
+			const char *l = log_line(log_n - imin(h - 1, log_n) + k);
+			put(y + 1 + k, 2, C - 1, log_role(l), CUT, l);
+		}
+		return;
+	}
+	fmt(b, sizeof b, " %s ", progs[sel].name);
+	put(y++, 2, C, DK_ACCENT, BOLD, b);
+	put(y++, 2, C - 1, DK_TEXT, CUT, progs[sel].what);
+	if (progs[sel].needs) {
+		fmt(b, sizeof b, "Needs %s", progs[sel].needs);
+		put(y++, 2, C - 1, DK_DIM, CUT, b);
+	}
+	if (i->here == CLONE) {
+		place(sel, at, sizeof at);
+		put(y++, 2, C - 1, DK_DIM, CUT, tilde(at));
+	}
+	if (i->newer)
+		fmt(b, sizeof b, "The server has %d newer commit%s, the last from %s", i->newer,
+		    i->newer > 1 ? "s" : "", i->next_date);
+	else if (i->ahead)
+		fmt(b, sizeof b, "%d commit%s only here", i->ahead, i->ahead > 1 ? "s" : "");
+	else if (i->asked == NO_ANSWER)
+		fmt(b, sizeof b, "Server: %s", i->why);
+	else
+		return;
+	put(y, 2, C - 1, DK_WARN, CUT, b);
+}
+
+static int hint(int x, const char *key, const char *what)
+{
+	int w = (int)(strlen(what) + mbstowcs(NULL, key, 0)) + 3;
+	if (mbstowcs(NULL, key, 0) == (size_t)-1)
+		w = (int)(strlen(what) + 5);
+	if (x + w > C)
+		return C;
+	x = put(R - 1, x, C, DK_ACCENT, BOLD, key);
+	return put(R - 1, x + 1, C, DK_TEXT, 0, what) + 2;
+}
+
+static void draw_footer(void)
+{
+	char b[128];
+	int x = 1, y = R - 1, marks = 0;
+
+	for (int p = 0; p < N; p++)
+		marks += st[p].marked;
+	fill(y, 0, C, COL(DK_PANEL));
+	if (mode == M_THEME) {
+		x = put(y, x, C, DK_ACCENT, BOLD, "Theme ");
+		x = put(y, x, C, DK_BRIGHT, BOLD, T->name);
+		fmt(b, sizeof b, "  %d/%d   ↑↓ next  Enter keep  Esc cancel", theme_no + 1,
+		    dk_theme_count());
+		put(y, x, C, DK_TEXT, 0, b);
+	} else if (*notice) {
+		put(y, x, C - 1, notice_bad ? DK_BAD : DK_GOOD, BOLD | CUT, notice);
+	} else if (mode == M_EDIT) {
+		x = hint(x, "Enter", "keep");
+		x = hint(x, "Ctrl-U", "clear");
+		hint(x, "Esc", "cancel");
+	} else if (mode == M_LOG) {
+		x = hint(x, "↑↓", "move");
+		hint(x, "Esc", "back");
+	} else {
+		if (busy())
+			x = hint(x, "x", "stop");
+		x = hint(x, "Space", "select");
+		fmt(b, sizeof b, marks ? "get %d" : "get", marks);
+		x = hint(x, "g", b);
+		fmt(b, sizeof b, marks ? "install %d" : "install", marks);
+		x = hint(x, "i", b);
+		x = hint(x, "u", "updates");
+		x = hint(x, "?", "help");
+		x = hint(x, "q", "quit");
+		x = hint(x, "l", "log");
+		x = hint(x, "a", "all");
+		x = hint(x, "r", "refresh");
+		hint(x, "t", "theme");
+	}
+}
+
+static void draw_log(void)
+{
+	int h = R - 3;
+	log_top = imax(0, imin(log_top, log_n - h));
+	if (!log_n)
+		put(2, 2, C, DK_DIM, 0, "Nothing has been done yet.");
+	for (int k = 0; k < h && log_top + k < log_n; k++)
+		put(1 + k + 1, 1, C - 1, log_role(log_line(log_top + k)), CUT, log_line(log_top + k));
+}
+
+static void draw_help(void)
+{
+	static const char *const text[][2] = {
+		{ "Space", "select a program; a all or none" },
+		{ "u", "select those that have something newer" },
+		{ "g", "get the newest and build it" },
+		{ "i", "the same, and install it" },
+		{ "x", "stop the work" },
+		{ "r", "ask the servers again" },
+		{ "l", "log of what was done" },
+		{ "d p s", "directory, install target, server" },
+		{ "t", "choose a color theme" },
+		{ "Esc", "one step back; nothing selected" },
+		{ "q", "quit" },
+		{ "", "" },
+		{ "", "g and i work on the selected programs, or on" },
+		{ "", "the one the bar is on. UPDATED is the date of" },
+		{ "", "the last change, ON when it was installed." },
+	};
+	int w = imin(62, C), h = imin(LEN(text) + 4, R), x = (C - w) / 2, y = (R - h) / 2;
+
+	for (int k = 0; k < h; k++)
+		fill(y + k, x, w, COL(DK_PANEL));
+	put(y + 1, x + 3, x + w, DK_BRIGHT, BOLD, "dcinst " VERSION);
+	for (int k = 0; k < LEN(text) && k + 3 < h; k++) {
+		put(y + 3 + k, x + 3, x + 11, DK_ACCENT, BOLD, text[k][0]);
+		put(y + 3 + k, x + 11, x + w - 1, *text[k][0] ? DK_TEXT : DK_DIM, 0, text[k][1]);
+	}
+}
+
+static void render(void)
+{
+	char b[64];
+	int asking = 0, below;
+
+	if (resized)
+		resize();
+	for (int y = 0; y < R; y++)
+		fill(y, 0, C, COL(DK_BG));
+	fill(0, 0, C, COL(DK_PANEL));
+	put(0, put(0, 1, C, DK_ACCENT, BOLD, "dcinst") + 2, C, DK_DIM, 0,
+	    mode == M_LOG ? "log" : "get, build and install the dc programs");
+	for (int p = 0; p < N; p++)
+		asking += st[p].scan != 0;
+	if (asking && C > 70) {
+		fmt(b, sizeof b, "looking at %d", asking);
+		put(0, C - (int)strlen(b) - 1, C, DK_ACCENT, 0, b);
+	}
+	if (R < 14 || C < 60) {
+		put(R / 2, 1, C, DK_WARN, 0, "Needs a window of 60x14 or more");
+	} else if (mode == M_LOG) {
+		draw_log();
+	} else {
+		list_y = 7;
+		/* A row for the description of each, if there is room. */
+		row_h = R >= list_y + 2 * N + 7 ? 2 : 1;
+		below = imax(R >= 22 ? 6 : 4, R - 1 - list_y - N * row_h);
+		list_h = R - 1 - below - list_y;
+		if (sel < top)
+			top = sel;
+		if (sel >= top + list_h / row_h)
+			top = sel - list_h / row_h + 1;
+		top = imax(0, imin(top, N - list_h / row_h));
+		draw_settings();
+		draw_below(list_y + list_h, below);
+		draw_list();
+		if (mode == M_HELP)
+			draw_help();
+	}
+	draw_footer();
+	present();
+}
+
+/* ---------------------------------------------------------------- actions */
+
+static int in_path(const char *name)
+{
+	const char *path = getenv("PATH");
+	char b[PATH_MAX];
+	while (path && *path) {
+		int n = (int)strcspn(path, ":");
+		if (fmt(b, sizeof b, "%.*s/%s", n, path, name) && !access(b, X_OK))
+			return 1;
+		path += n + (path[n] == ':');
+	}
+	return 0;
+}
+
+static const char *missing_tool(void)
+{
+	const char *cc = getenv("CC");
+	return !in_path("git") ? "git" : !in_path("make") ? "make" :
+	       !(cc && *cc) && !in_path("cc") ? "a C compiler" : NULL;
+}
+
+static void want(int what)
+{
+	int marks = 0, n = 0;
+	const char *no = missing_tool();
+
+	if (no) {
+		say(1, "%s is not installed. Try: sudo apt install git build-essential, or dnf install git gcc make", no);
+		return;
+	}
+	if (what == INSTALL && needs_root() && !in_path("sudo")) {
+		say(1, "%s needs root rights and there is no sudo. Choose another place with p", prefix);
+		return;
+	}
+	for (int p = 0; p < N; p++)
+		marks += st[p].marked;
+	for (int p = 0; p < N; p++) {
+		if (marks ? !st[p].marked : p != sel)
+			continue;
+		st[p].marked = 0;
+		if (st[p].job == RUNNING || st[p].job == WAITING)
+			continue;
+		st[p].want = what;
+		st[p].job = WAITING;
+		n++;
+	}
+	if (!n)
+		say(1, "Already in the queue");
+}
+
+static void stop(void)
+{
+	for (int p = 0; p < N; p++) {
+		st[p].want = st[p].sudo = 0;
+		if (st[p].job == WAITING)
+			st[p].job = IDLE;
+	}
+	if (job) {
+		stopped = 1;
+		stop_group(job);
+	}
+}
+
+/* Installs with sudo on the normal screen, where it can ask for a password. */
+static void install_as_root(void)
+{
+	char at[PATH_MAX], pre[1100], b[128], line[PATH_MAX + 2048];
+	char *first[] = { "sudo", "-v", NULL };
+	char *argv[] = { "sudo", "make", "-C", at, "install", pre, NULL };
+	int ok = 0, failed = 0, allowed = 0;
+	struct sigaction ign, was_int, was_quit;
+
+	memset(&ign, 0, sizeof ign);
+	ign.sa_handler = SIG_IGN;
+	sigaction(SIGINT, &ign, &was_int);
+	sigaction(SIGQUIT, &ign, &was_quit);
+	fflush(tty_out);
+	tui_leave();
+	fmt(pre, sizeof pre, "PREFIX=%s", prefix);
+	printf("\nInstalling to %s needs root rights:", prefix);
+	for (int p = 0; p < N; p++)
+		if (st[p].sudo)
+			printf(" %s", progs[p].name);
+	printf("\n");
+	for (int p = -1; p < N; p++) {
+		pid_t pid;
+		int bad;
+		if (p >= 0 && !st[p].sudo)
+			continue;
+		if (p >= 0) {
+			place(p, at, sizeof at);
+			fmt(line, sizeof line, "$ sudo make -C %s install %s", at, pre);
+			printf("%s\n", line);
+			log_add(line);
+		}
+		fflush(stdout);
+		bad = 1;
+		if (p < 0 || allowed) {
+			pid = fork();
+			if (!pid) {
+				child_signals();
+				execvp("sudo", p < 0 ? first : argv);
+				_exit(127);
+			}
+			bad = pid < 0 || wait_for(pid);
+		}
+		if (p < 0) {
+			allowed = !bad;
+			continue;
+		}
+		fmt(b, sizeof b, "%s %s", progs[p].name, bad ? "was not installed" : "is installed");
+		log_add(b);
+		st[p].sudo = 0;
+		st[p].job = bad ? FAILED : IDLE;
+		ok += !bad;
+		failed += bad;
+		start_scan(p, 0);
+	}
+	if (failed && allowed) {
+		printf("\nSomething failed. Press Enter to go back.");
+		fflush(stdout);
+		while (!quit) {
+			struct pollfd f = { STDIN_FILENO, POLLIN, 0 };
+			if (ppoll(&f, 1, NULL, &wait_mask) > 0) {
+				if (read(STDIN_FILENO, b, sizeof b) <= 0)
+					quit = 1;
+				break;
+			}
+		}
+	}
+	sigaction(SIGINT, &was_int, NULL);
+	sigaction(SIGQUIT, &was_quit, NULL);
+	tui_enter();
+	if (!allowed)
+		say(1, "Not installed: sudo did not give the rights");
+	else if (failed)
+		say(1, "%d installed, %d failed", ok, failed);
+	else
+		say(0, "%d installed to %s", ok, prefix);
+}
+
+static void next_job(void)
+{
+	int waiting = 0, sudo = 0, what;
+
+	if (job)
+		return;
+	for (int p = 0; p < N; p++) {
+		waiting += st[p].want != 0;
+		sudo += st[p].sudo;
+		/* A scan may have the repository locked. */
+		if (!st[p].want || st[p].scan)
+			continue;
+		what = st[p].want;
+		st[p].want = 0;
+		st[p].sudo = what == INSTALL && needs_root();
+		log_add("");
+		log_add(progs[p].name);
+		start_job(p, what == INSTALL && !st[p].sudo);
+		return;
+	}
+	if (!waiting && sudo)
+		install_as_root();
+}
+
+static void read_job(void)
+{
+	char b[8192];
+	ssize_t r = read(job_fd, b, sizeof b);
+	int bad, p = job_p;
+
+	if (r > 0) {
+		log_bytes(b, (size_t)r);
+		return;
+	}
+	if (r < 0 && errno == EINTR)
+		return;
+	log_end();
+	close(job_fd);
+	job_fd = -1;
+	bad = wait_for(job);
+	job = 0;
+	st[p].job = bad ? FAILED : IDLE;
+	if (bad)
+		st[p].sudo = 0;
+	if (stopped) {
+		st[p].job = IDLE;
+		log_add("stopped");
+		say(1, "Stopped");
+	} else if (bad) {
+		say(1, "%s failed. The log is in l", progs[p].name);
+	} else {
+		say(0, "%s is ready", progs[p].name);
+	}
+	if (*answered)
+		st[p].i.asked = ASKED;
+	start_scan(p, 0);
+}
+
+static void use_theme(int i)
+{
+	theme_no = i < 0 || i >= dk_theme_count() ? 0 : i;
+	T = dk_theme_get(theme_no);
+}
+
+/* ------------------------------------------------------------------- keys */
+
+enum { K_UP = 1000, K_DOWN, K_PGUP, K_PGDN, K_HOME, K_END, K_ESC, K_NONE };
+
+static void edit_setting(int k)
+{
+	if (busy()) {
+		say(1, "Wait until the work is done, or stop it with x");
+		return;
+	}
+	editing = k;
+	mode = M_EDIT;
+	fmt(input, sizeof input, "%s", tilde(sets[k].value));
+}
+
+static void on_edit(int k)
+{
+	size_t n = strlen(input);
+	const struct setting *s = &sets[editing];
+
+	if (k == K_ESC) {
+		mode = M_LIST;
+	} else if (k == 21) {
+		*input = 0;
+	} else if ((k == 127 || k == 8) && n) {
+		char c;
+		do { /* a whole character of UTF-8 */
+			c = input[--n];
+			input[n] = 0;
+		} while (n && (c & 0xc0) == 0x80);
+	} else if (k == '\r' || k == '\n') {
+		const char *bad = take(s, input);
+		if (bad) {
+			say(1, "%s %s", s->label, bad);
+			return;
+		}
+		mode = M_LIST;
+		if (!*own || dk_set(own, s->key, s->value))
+			say(1, "In use, but not saved: %s", *own ? strerror(errno) : "no home directory");
+		else
+			say(0, "%s: %s", s->label, tilde(s->value));
+		scan_again();
+	} else if (k >= 32 && k < 256 && k != 127 && n + 1 < sizeof input) {
+		input[n] = (char)k;
+		input[n + 1] = 0;
+	}
+}
+
+static int moved(int at, int k, int page, int last)
+{
+	switch (k) {
+	case K_UP: case 'k': at--; break;
+	case K_DOWN: case 'j': at++; break;
+	case K_PGUP: at -= page; break;
+	case K_PGDN: at += page; break;
+	case K_HOME: at = 0; break;
+	case K_END: at = last; break;
+	}
+	return imax(0, imin(at, last));
+}
+
+static void on_key(int k)
+{
+	static int asked;
+	int again = asked, all = 1;
+	char how[128];
+
+	if (k == K_NONE)
+		return;
+	*notice = 0;
+	asked = 0;
+	if (k == 3) {
+		quit = 1;
+		return;
+	}
+	if (mode == M_EDIT) {
+		on_edit(k);
+		return;
+	}
+	if (mode == M_THEME) {
+		int n = dk_theme_count();
+		if (k == K_DOWN || k == 'j' || k == 't') {
+			use_theme((theme_no + 1) % n);
+		} else if (k == K_UP || k == 'k' || k == 'T') {
+			use_theme((theme_no + n - 1) % n);
+		} else if (k == '\r') {
+			int bad = dk_save_theme(own, T->name, how, sizeof how);
+			say(bad != 0, "Theme %s, %s", T->name, how);
+			mode = M_LIST;
+		} else if (k == K_ESC || k == 'q') {
+			use_theme(theme_was);
+			mode = M_LIST;
+		}
+		return;
+	}
+	if (mode == M_HELP) {
+		mode = M_LIST;
+		return;
+	}
+	if (mode == M_LOG) {
+		if (k == K_ESC || k == 'q' || k == 'l')
+			mode = M_LIST;
+		else
+			log_top = moved(log_top, k, R - 4, imax(0, log_n - (R - 3)));
+		return;
+	}
+	switch (k) {
+	case 'q':
+		if (busy() && !again) {
+			asked = 1;
+			say(1, "There is work in progress. Press q again to stop it and quit");
+			return;
+		}
+		quit = 1;
+		break;
+	case K_ESC:
+		for (int p = 0; p < N; p++)
+			st[p].marked = 0;
+		break;
+	case ' ':
+		st[sel].marked ^= 1;
+		sel = imin(sel + 1, N - 1);
+		break;
+	case 'a':
+		for (int p = 0; p < N; p++)
+			all &= st[p].marked;
+		for (int p = 0; p < N; p++)
+			st[p].marked = !all;
+		break;
+	case 'u':
+		all = 0;
+		for (int p = 0; p < N; p++)
+			all += st[p].marked = st[p].i.newer > 0;
+		if (!all)
+			say(0, "Nothing newer is known");
+		break;
+	case 'g': want(GET); break;
+	case 'i': want(INSTALL); break;
+	case 'x':
+		if (busy())
+			stop();
+		break;
+	case 'r':
+		for (int p = 0; p < N; p++)
+			if (st[p].job == FAILED)
+				st[p].job = IDLE;
+		if (busy())
+			say(1, "Wait until the work is done, or stop it with x");
+		else
+			scan_all(1);
+		break;
+	case 'l':
+		mode = M_LOG;
+		log_top = log_n;
+		break;
+	case 't':
+		mode = M_THEME;
+		theme_was = theme_no;
+		break;
+	case '?': mode = M_HELP; break;
+	default:
+		for (int i = 0; i < LEN(sets); i++)
+			if (k == sets[i].letter)
+				edit_setting(i);
+		sel = moved(sel, k, imax(1, list_h / row_h), N - 1);
+	}
+}
+
+static void on_mouse(int b, int x, int y)
+{
+	int p = row_h ? top + (y - list_y) / row_h : 0;
+
+	if (b == 64 || b == 65) {
+		if (mode == M_LIST || mode == M_LOG)
+			for (int i = mode == M_LOG ? 3 : 1; i; i--)
+				on_key(b == 64 ? K_UP : K_DOWN);
+		return;
+	}
+	if (b || mode == M_EDIT || mode == M_THEME || mode == M_LOG)
+		return;
+	if (mode == M_HELP) {
+		mode = M_LIST;
+		return;
+	}
+	*notice = 0;
+	if (y >= 2 && y < 2 + LEN(sets))
+		edit_setting(y - 2);
+	if (y < list_y || y >= list_y + list_h || p >= N)
+		return;
+	sel = p;
+	if (x < 5)
+		st[p].marked ^= 1;
+}
+
+static int parse_key(const char *b, int n, int *key)
+{
+	int i = 2, num, m[3], len = 0;
+
+	*key = (unsigned char)b[0];
+	if (b[0] != 27)
+		return 1;
+	*key = K_ESC;
+	if (n == 1)
+		return 0;
+	if (b[1] != '[' && b[1] != 'O')
+		return 1;
+	while (i < n && b[i] >= '0' && b[i] <= '?')
+		i++;
+	if (i >= n)
+		return 0;
+	*key = K_NONE;
+	num = atoi(b + 2);
+	switch (b[i]) {
+	case 'A': *key = K_UP; break;
+	case 'B': *key = K_DOWN; break;
+	case 'H': *key = K_HOME; break;
+	case 'F': *key = K_END; break;
+	case 'P': *key = '?'; break; /* F1 */
+	case '~':
+		*key = num == 11 ? '?' : num == 5 ? K_PGUP : num == 6 ? K_PGDN :
+		       num == 1 || num == 7 ? K_HOME : num == 4 || num == 8 ? K_END : K_NONE;
+		break;
+	case 'M':
+		if (b[2] == '<' && sscanf(b + 3, "%d;%d;%d%n", m, m + 1, m + 2, &len) == 3)
+			on_mouse(m[0], m[1] - 1, m[2] - 1);
+		break;
+	}
+	return i + 1;
+}
+
+static void read_keys(void)
+{
+	char b[1024];
+	int n = 0;
+
+	for (;;) {
+		struct pollfd p = { STDIN_FILENO, POLLIN, 0 };
+		ssize_t r = read(STDIN_FILENO, b + n, sizeof b - 1 - (size_t)n);
+		int at = 0, key, len;
+
+		if (r <= 0) {
+			/* Readable but nothing to read: the terminal is gone. */
+			if (!r || (errno != EINTR && errno != EAGAIN))
+				quit = 1;
+			return;
+		}
+		n += (int)r;
+		b[n] = 0;
+		while (at < n && (len = parse_key(b + at, n - at, &key))) {
+			on_key(key);
+			at += len;
+		}
+		at = imin(at, n);
+		memmove(b, b + at, (size_t)(n - at));
+		n -= at;
+		if (!n)
+			return;
+		/* A lone Esc, or the rest of a sequence is still on its way. */
+		if (n >= (int)sizeof b - 1 || poll(&p, 1, 30) <= 0) {
+			if (n == 1)
+				on_key(K_ESC);
+			return;
+		}
+	}
+}
+
+/* ------------------------------------------------------------------- main */
+
+static void on_signal(int sig)
+{
+	if (sig == SIGWINCH)
+		resized = 1;
+	else if (sig == SIGTSTP)
+		suspend = 1;
+	else
+		quit = 1;
+}
+
+static void on_crash(int sig)
+{
+	tui_leave();
+	signal(sig, SIG_DFL);
+	raise(sig);
+}
+
+static void setup_signals(void)
+{
+	static const int handled[] = { SIGWINCH, SIGTSTP, SIGINT, SIGTERM, SIGHUP, SIGQUIT };
+	static const int crash[] = { SIGSEGV, SIGBUS, SIGABRT, SIGFPE };
+	struct sigaction sa;
+	sigset_t block;
+
+	memset(&sa, 0, sizeof sa);
+	sigemptyset(&block);
+	sa.sa_handler = on_signal;
+	for (int i = 0; i < LEN(handled); i++) {
+		sigaction(handled[i], &sa, NULL);
+		sigaddset(&block, handled[i]);
+	}
+	sa.sa_handler = on_crash;
+	for (int i = 0; i < LEN(crash); i++)
+		sigaction(crash[i], &sa, NULL);
+	signal(SIGPIPE, SIG_IGN);
+	/* They are delivered only while ppoll() sleeps, so none is missed. */
+	sigprocmask(SIG_BLOCK, &block, &wait_mask);
+	for (int i = 0; i < LEN(handled); i++)
+		sigdelset(&wait_mask, handled[i]);
+}
+
+/* Waits for the children, and for the keyboard if keys is set. */
+static void wait_events(int keys)
+{
+	struct pollfd f[N + 2];
+	int who[N + 2], n = 0;
+
+	if (keys) {
+		who[n] = -1;
+		f[n++] = (struct pollfd){ STDIN_FILENO, POLLIN, 0 };
+	}
+	if (job) {
+		who[n] = -2;
+		f[n++] = (struct pollfd){ job_fd, POLLIN, 0 };
+	}
+	for (int p = 0; p < N; p++)
+		if (st[p].scan) {
+			who[n] = p;
+			f[n++] = (struct pollfd){ st[p].fd, POLLIN, 0 };
+		}
+	if (ppoll(f, (nfds_t)n, NULL, &wait_mask) <= 0)
+		return;
+	/* The keys last: they may stop a scan. */
+	for (int i = n - 1; i >= 0; i--) {
+		if (!f[i].revents)
+			continue;
+		if (who[i] == -1)
+			read_keys();
+		else if (who[i] == -2)
+			read_job();
+		else
+			read_scan(who[i]);
+	}
+}
+
+static void run(void)
+{
+	const char *no;
+
+	if (tcgetattr(STDIN_FILENO, &saved) || !isatty(STDOUT_FILENO)) {
+		fprintf(stderr, "dcinst: needs a terminal; --list does not\n");
+		exit(1);
+	}
+	tui_enter();
+	scan_all(1);
+	if ((no = missing_tool()))
+		say(1, "%s is not installed, so nothing can be built", no);
+	while (!quit) {
+		next_job();
+		render();
+		wait_events(1);
+		if (suspend) {
+			suspend = 0;
+			tui_leave();
+			raise(SIGSTOP);
+			tui_enter();
+		}
+	}
+	if (job) {
+		stop_group(job);
+		wait_for(job);
+	}
+	for (int p = 0; p < N; p++)
+		if (st[p].scan) {
+			stop_group(st[p].scan);
+			wait_for(st[p].scan);
+		}
+	tui_leave();
+}
+
+static void list(void)
+{
+	int left = 1, role;
+	char b[160];
+
+	unicode = 0;
+	scan_all(0);
+	while (left && !quit) {
+		wait_events(0);
+		left = 0;
+		for (int p = 0; p < N; p++)
+			left += st[p].scan != 0;
+	}
+	for (int p = -1; p < N; p++)
+		for (int c = 0; c < LEN(cols); c++) {
+			if (c == 3)
+				continue; /* the servers are not asked */
+			if (p < 0)
+				fmt(b, sizeof b, "%s", cols[c].name);
+			else
+				cell_text(p, c, &role, b, sizeof b);
+			if (c == LEN(cols) - 1)
+				printf("%s\n", b);
+			else
+				printf("%-*s ", cols[c].w - 1, b);
+		}
+}
+
+static void usage(FILE *f)
+{
+	fputs("Usage: dcinst [options]\n"
+	      "Get, build and install the dc programs.\n\n"
+	      "  -d, --directory DIR   where the sources are, each in a directory of its own\n"
+	      "  -p, --prefix DIR      where to install, /usr/local\n"
+	      "  -s, --server URL      where to get them, " SERVER "\n"
+	      "  -t, --theme NAME      color theme\n"
+	      "  -l, --list            print the programs and their versions, and end\n"
+	      "      --no-mouse        leave the mouse to the terminal\n"
+	      "  -h, --help\n"
+	      "  -V, --version\n", f);
+}
+
+int main(int argc, char **argv)
+{
+	static const struct option longs[] = {
+		{ "directory", 1, 0, 'd' }, { "prefix", 1, 0, 'p' }, { "server", 1, 0, 's' },
+		{ "theme", 1, 0, 't' }, { "list", 0, 0, 'l' }, { "no-mouse", 0, 0, 'm' },
+		{ "help", 0, 0, 'h' }, { "version", 0, 0, 'V' }, { 0, 0, 0, 0 }
+	};
+	struct dk_config shared;
+	const char *given[LEN(sets)] = { 0 }, *theme = NULL, *bad;
+	char v[PATH_MAX];
+	int o, only_list = 0;
+
+	setlocale(LC_CTYPE, "");
+	while ((o = getopt_long(argc, argv, "d:p:s:t:lhV", longs, NULL)) != -1)
+		switch (o) {
+		case 'd': given[0] = optarg; break;
+		case 'p': given[1] = optarg; break;
+		case 's': given[2] = optarg; break;
+		case 't': theme = optarg; break;
+		case 'l': only_list = 1; break;
+		case 'm': mouse = 0; break;
+		case 'h': usage(stdout); return 0;
+		case 'V': puts("dcinst " VERSION); return 0;
+		default: usage(stderr); return 2;
+		}
+	if (optind < argc) {
+		usage(stderr);
+		return 2;
+	}
+
+	dk_load(&shared);
+	dk_own_path(own, sizeof own, "dcinst");
+	default_dir();
+	take(&sets[1], "/usr/local");
+	take(&sets[2], SERVER);
+	for (int i = 0; i < LEN(sets); i++) {
+		if (dk_get(own, sets[i].key, v, sizeof v) && (bad = take(&sets[i], v)))
+			say(1, "%s: %s %s", tilde(own), sets[i].key, bad);
+		if (given[i] && *given[i] != '/' && *given[i] != '~' && i == 0 && getcwd(v, sizeof v)) {
+			size_t n = strlen(v);
+			fmt(v + n, sizeof v - n, "/%s", given[i]);
+			given[i] = v;
+		}
+		if (given[i] && (bad = take(&sets[i], given[i]))) {
+			fprintf(stderr, "dcinst: %s %s\n", sets[i].key, bad);
+			return 2;
+		}
+	}
+	use_theme(shared.theme);
+	if (dk_get(own, "theme", v, sizeof v) && dk_theme_find(v) >= 0)
+		use_theme(dk_theme_find(v));
+	if (theme && dk_theme_find(theme) < 0) {
+		fprintf(stderr, "dcinst: there is no theme %s\n", theme);
+		return 2;
+	}
+	if (theme)
+		use_theme(dk_theme_find(theme));
+	bits = shared.color >= 0 ? shared.color : dk_color_bits();
+	paint = shared.background != 0;
+	mouse = mouse && shared.mouse != 0;
+	unicode = shared.ascii != 1 && !strcmp(nl_langinfo(CODESET), "UTF-8");
+
+	/* Nobody is there to answer questions, and nothing from outside may
+	 * lead git or make to another place. */
+	for (int i = 0; i < LEN(env_reset); i++)
+		unsetenv(env_reset[i]);
+	setenv("GIT_TERMINAL_PROMPT", "0", 1);
+	setenv("GCM_INTERACTIVE", "never", 1);
+	setenv("GIT_SSH_COMMAND", "ssh -o BatchMode=yes", 0);
+	phase = mmap(NULL, 2 * sizeof *phase, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);
+	tty_out = stdout;
+	if (phase == MAP_FAILED) {
+		perror("dcinst");
+		return 1;
+	}
+	answered = phase + 1;
+	setup_signals();
+	if (only_list)
+		list();
+	else
+		run();
+	return 0;
+}

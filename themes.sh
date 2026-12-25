@@ -77,7 +77,7 @@ row() { printf "%-10s %-14s %-8s %s\n" "$@" | sed "s/ *$//"; }
 all=$(theme_in "$shared")
 own=
 row PROGRAM THEME SET FILE
-for p in dcamp dcdocker dcedit dcfolio dcjson dcmon dcnotes dcos dcprobe dcrss dcsaver dctop dcwar; do
+for p in dcamp dcdocker dcedit dcfolio dcinst dcjson dcmon dcnotes dcos dcprobe dcrss dcsaver dctop dcwar; do
 	file=$config/$p/config
 	from=own
 	case $p in
