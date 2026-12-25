@@ -1,6 +1,6 @@
 # dcinstall
 
-Gets, builds and installs the dc programs, in the terminal. Here is also `dckit.h`: the
+Gets, builds, installs, updates and removes the dc programs, in the terminal. Here is also `dckit.h`: the
 settings, color themes and key conventions that the programs share. Both are plain C
 with nothing but libc. Only the [tests](#tests) need more.
 
@@ -27,19 +27,29 @@ program was installed.
 |---|---|
 | `Space`, `a` | select a program, all or none |
 | `u` | select those that have something newer |
+| `Enter` | what an update changes |
 | `g` | get the newest and build it |
 | `i` | the same, and install it |
+| `Del`, `D` | remove an installed program |
 | `x` | stop the work |
 | `r` | ask the servers again |
 | `l` | log of what was done |
 | `d`, `p`, `s` | change the directory, the install target or the server |
+| `U` | update dcinstall itself |
+
+`Enter` shows the commits that an update would bring, or the latest ones if there is
+nothing newer:
+
+![Newer commits of dcfolio with their dates](screenshots/changes.png)
 
 While it works, the log is below the list:
 
 ![Three programs being updated: one is built, two wait, and the log shows the commands](screenshots/build.png)
 
 - **Needs** git, make and a C compiler: `sudo apt install git build-essential` or
-  `sudo dnf install git gcc make`. dcfolio needs also `libssl-dev` or `openssl-devel`.
+  `sudo dnf install git gcc make`. dcfolio needs also `libssl-dev` or `openssl-devel`,
+  and dcwar runs with curl. If something is missing, dcinstall tells the command that
+  installs it before it builds anything.
 - **Directory:** each program is cloned to a directory of its own in it. Clones that
   are there already are used. At first it is the one that dcinstall is in, or `~/src`.
 - **Root rights:** do not start dcinstall with sudo. Getting and building are done as
@@ -61,8 +71,34 @@ While it works, the log is below the list:
 - Settings are in `~/.config/dcinstall/config`: `directory`, `prefix` (the install
   target without `/bin`), `server`, `theme`.
 - `--help` tells the options.
-- To remove a program, run `sudo make uninstall` in its directory. dcdocker and dcwar
-  do not have that: remove the file from `/usr/local/bin`.
+- **Removing** asks first, and takes away the program with its manual page and
+  completions. The source and your settings stay. If the source is not here, only the
+  file in `bin` is removed.
+- **dcinstall itself:** if its own clone is in the directory and has something newer on
+  its server, the top line tells, and `U` gets and builds it. It is installed too if it
+  was. Then start it again.
+
+### Updating without the screen
+
+```sh
+./dcinstall --update
+```
+
+```
+dcedit    up to date
+dcfolio   2.1.0 to 2.1.3, 6 commits, installed
+dcjson    left as it is: has changes of your own
+dctop     1.0.0, 3 commits, built, not installed
+```
+
+- It gets and builds what has something newer, and installs those that were installed.
+  New programs are not added. dcinstall itself is updated as well.
+- Nothing is asked but the password of sudo, and that only if something is to be
+  installed to a place that needs root rights. For another computer: `ssh -t HOST
+  dcinstall --update`.
+- A program that is not on `main`, or has changes or commits of your own, is left alone.
+- The log of a program is shown only if it fails. It ends with 1 if something could not
+  be updated.
 
 ### Versions and themes
 

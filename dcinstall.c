@@ -7,8 +7,9 @@
  *   - a scan of each program looks at its directory, its server and what is
  *     installed, and sends a struct info through a pipe
  *   - a job, one at a time, gets and builds a program; its output is the log
- * Only "make install" is run with sudo, and only if the target needs it. sudo
- * asks for the password by itself: it never goes through this program.
+ * Only "make install", and what removes a program, is run with sudo, and only if
+ * the target needs it. sudo asks for the password by itself: it never goes
+ * through this program.
  */
 #include <ctype.h>
 #include <getopt.h>
@@ -27,46 +28,53 @@
 #define DCKIT_IMPLEMENTATION
 #include "dckit.h"
 
-#define VERSION "0.5.1"
+#define VERSION "0.6.0"
 #define SERVER "https://github.com/SkrDotMe"
 #define LEN(a) ((int)(sizeof(a) / sizeof *(a)))
 
+/* Something from outside: a header to build with, or a program to run with. */
+struct need { const char *what, *header, *tool, *apt, *dnf; };
+static const struct need openssl = { "OpenSSL files", "openssl/ssl.h", NULL, "libssl-dev", "openssl-devel" },
+	curl = { "curl, to get the data", NULL, "curl", "curl", "curl" };
+
 static const struct program {
-	const char *name, *what, *needs;
+	const char *name, *what, *note;
+	const struct need *need;
 } progs[] = {
-	{ "dcamp", "Music player: MP3, Opus, Vorbis, FLAC, playlists and visualizers", NULL },
-	{ "dcdocker", "Docker: containers, images, logs, shells and live statistics", NULL },
-	{ "dcedit", "Text editor in the style of MS-DOS Edit, with today's keys", NULL },
-	{ "dcfolio", "Cryptocurrency prices, charts, holdings and price alerts",
-	  "OpenSSL files to build: libssl-dev (Debian, Ubuntu), openssl-devel (Fedora)" },
-	{ "dcjson", "JSON viewer that opens large files at once: tree, search, copy", NULL },
-	{ "dcmon", "System monitor: processor, memory, GPU, network and disks", NULL },
-	{ "dcnotes", "Markdown notes with links and tags, also for Obsidian vaults", NULL },
+	{ "dcamp", "Music player: MP3, Opus, Vorbis, FLAC, playlists and visualizers", NULL, NULL },
+	{ "dcdocker", "Docker: containers, images, logs, shells and live statistics", NULL, NULL },
+	{ "dcedit", "Text editor in the style of MS-DOS Edit, with today's keys", NULL, NULL },
+	{ "dcfolio", "Cryptocurrency prices, charts, holdings and price alerts", NULL, &openssl },
+	{ "dcjson", "JSON viewer that opens large files at once: tree, search, copy", NULL, NULL },
+	{ "dcmon", "System monitor: processor, memory, GPU, network and disks", NULL, NULL },
+	{ "dcnotes", "Markdown notes with links and tags, also for Obsidian vaults", NULL, NULL },
 	{ "dcprobe", "Network traffic: which program talks with whom, in plain words",
-	  "root rights when it watches the network" },
-	{ "dcsaver", "Screensaver: host name, text or a clock in animated themes", NULL },
-	{ "dctop", "Processes by program on a timeline that can be rewound", NULL },
-	{ "dcwar", "Statistics on Russia's war of aggression against Ukraine",
-	  "curl, to get the data" },
+	  "Needs root rights when it watches the network", NULL },
+	{ "dcsaver", "Screensaver: host name, text or a clock in animated themes", NULL, NULL },
+	{ "dctop", "Processes by program on a timeline that can be rewound", NULL, NULL },
+	{ "dcwar", "Statistics on Russia's war of aggression against Ukraine", NULL, &curl },
 	/* These are not on GitHub, so they are not offered on the screen. The
 	 * list tells about them if they are here. */
-	{ "dcinstall", "This program, and the themes that the dc programs share", NULL },
-	{ "dcos", "The other dc programs in one window, with your files beside them", NULL },
-	{ "dcrss", "RSS and Atom reader that loads full articles from the web", NULL },
+	{ "dcinstall", "This program, and the themes that the dc programs share", NULL, NULL },
+	{ "dcos", "The other dc programs in one window, with your files beside them", NULL, NULL },
+	{ "dcrss", "RSS and Atom reader that loads full articles from the web", NULL, NULL },
 };
 #define ALL LEN(progs)
 #define N (ALL - 3)
+#define SELF N       /* dcinstall itself: not in the list, but it can be updated */
+#define JOBS (N + 1)
 #define MAX_FAR 4
 
 enum { NOTHING, CLONE, OTHER };             /* what is in the directory */
 enum { UNASKED, ASKED, NO_ANSWER };         /* the server */
-enum { GET = 1, INSTALL, COPY };            /* what is wanted; COPY: install as it is */
+enum { GET = 1, INSTALL, COPY, REMOVE };    /* what is wanted; COPY: install as it is */
 enum { IDLE, WAITING, RUNNING, FAILED };    /* the last job */
-enum { GETTING, BUILDING, INSTALLING };     /* what the job is doing */
+enum { GETTING, BUILDING, INSTALLING, REMOVING }; /* what the job is doing */
+enum { TO_BUILD = 1, TO_RUN };              /* what cannot be done, as something is missing */
 
 struct info {
 	int here, built, installed, same; /* same: the built one is installed */
-	int asked, newer, ahead;
+	int asked, newer, ahead, missing;
 	char version[24], date[12], next[24], next_date[12];
 	char inst_version[24], inst_date[12];
 	char branch[64], why[160];
@@ -209,6 +217,60 @@ static void reason(char *out, size_t size, const char *s)
 	if (!*out)
 		fmt(out, size, "no answer");
 }
+
+/* --------------------------------------------------------- what is needed */
+
+static int in_path(const char *name)
+{
+	const char *path = getenv("PATH");
+	char b[PATH_MAX];
+	while (path && *path) {
+		int n = (int)strcspn(path, ":");
+		if (fmt(b, sizeof b, "%.*s/%s", n, path, name) && !access(b, X_OK))
+			return 1;
+		path += n + (path[n] == ':');
+	}
+	return 0;
+}
+
+/* Is something missing that the program needs? */
+static int missing(int p)
+{
+	const struct need *n = progs[p].need;
+	char *cc = getenv("CC"), *flags = getenv("CFLAGS"), *more = getenv("CPPFLAGS"), b[256];
+
+	if (!n)
+		return 0;
+	if (n->tool)
+		return in_path(n->tool) ? 0 : TO_RUN;
+	/* With flags of the user the compiler may find it where this does not. */
+	if ((flags && *flags) || (more && *more))
+		return 0;
+	char *argv[] = { cc && *cc ? cc : "cc", "-E", "-include", (char *)n->header, "-xc", "/dev/null", NULL };
+	return capture(argv, b, sizeof b, 0, 10) == 1 ? TO_BUILD : 0;
+}
+
+/* The command that installs a package. */
+static const char *command_for(const char *apt, const char *dnf)
+{
+	static char b[160];
+	if (in_path("apt-get"))
+		fmt(b, sizeof b, "sudo apt install %s", apt);
+	else if (in_path("dnf"))
+		fmt(b, sizeof b, "sudo dnf install %s", dnf);
+	else
+		fmt(b, sizeof b, "install %s (its name in Debian) or %s (in Fedora)", apt, dnf);
+	return b;
+}
+
+/* Nothing can be built without these. */
+static const char *missing_tool(void)
+{
+	const char *cc = getenv("CC");
+	return !in_path("git") ? "git" : !in_path("make") ? "make" :
+	       !(cc && *cc) && !in_path("cc") ? "a C compiler" : NULL;
+}
+#define TOOLS command_for("git build-essential", "git gcc make")
 
 /* --------------------------------------------------------------- programs */
 
@@ -490,6 +552,7 @@ static void scan(int p, int ask, int fd)
 	memset(&i, 0, sizeof i);
 	place(p, at, sizeof at);
 	look_installed(p, at, &i);
+	i.missing = missing(p);
 	fmt(path, sizeof path, "%s/.git", at);
 	if (access(path, F_OK)) {
 		i.here = is_empty(at) ? NOTHING : OTHER;
@@ -593,14 +656,14 @@ static void stop_group(pid_t pid)
 
 static void scan_all(int ask)
 {
-	for (int p = 0; p < (listing ? ALL : N); p++)
+	for (int p = 0; p < (listing ? ALL : JOBS); p++)
 		start_scan(p, ask);
 }
 
 /* When a setting changes, nothing that was seen is true any more. */
 static void scan_again(void)
 {
-	for (int p = 0; p < N; p++) {
+	for (int p = 0; p < JOBS; p++) {
 		if (st[p].scan) {
 			stop_group(st[p].scan);
 			close(st[p].fd);
@@ -638,7 +701,7 @@ static int needs_root(void)
 /* -------------------------------------------------------------------- job */
 
 static pid_t job;
-static int job_p, job_fd = -1, stopped;
+static int job_p, job_what, job_fd = -1, stopped;
 
 /* Runs a command in the job and shows it in the log. */
 static int step(char *const argv[])
@@ -659,8 +722,30 @@ static int step(char *const argv[])
 	return pid < 0 ? -1 : wait_for(pid);
 }
 
+/* The command that removes a program: after 'sudo' in argv, which a user who has
+ * the rights leaves out. The makefile knows about manuals and the like, but it may
+ * not be here or not know how. */
+struct removal { char at[PATH_MAX], pre[1100], bin[PATH_MAX], *argv[8]; };
+static void how_to_remove(int p, struct removal *r)
+{
+	char *try[] = { "make", "-C", r->at, "-n", "uninstall", r->pre, NULL }, b[16384];
+	char *make[] = { "sudo", "make", "-C", r->at, "uninstall", r->pre, NULL };
+	char *rm[] = { "sudo", "rm", "-f", "--", r->bin, NULL };
+	const char *home = getenv("HOME");
+
+	place(p, r->at, sizeof r->at);
+	fmt(r->pre, sizeof r->pre, "PREFIX=%s", prefix);
+	fmt(r->bin, sizeof r->bin, "%s/bin/%s", prefix, progs[p].name);
+	/* To ~/bin only the program was copied. */
+	if (!(home && !strcmp(prefix, home)) && !capture(try, b, sizeof b, 0, 10) && strstr(b, r->bin))
+		memcpy(r->argv, make, sizeof make);
+	else
+		memcpy(r->argv, rm, sizeof rm);
+}
+
 static int work(int p, int what)
 {
+	struct removal gone;
 	int install = what != GET;
 	char made[PATH_MAX + 64], to[PATH_MAX];
 	char at[PATH_MAX], url[1024], jobs[32], pre[1100], remote[64], ref[96], spec[160], b[4096];
@@ -677,6 +762,11 @@ static int work(int p, int what)
 	fmt(url, sizeof url, "%s/%s.git", server, progs[p].name);
 	fmt(jobs, sizeof jobs, "-j%ld", imax(1, (int)sysconf(_SC_NPROCESSORS_ONLN)) + 0L);
 	fmt(pre, sizeof pre, "PREFIX=%s", prefix);
+	if (what == REMOVE) {
+		*phase = REMOVING;
+		how_to_remove(p, &gone);
+		return step(gone.argv + 1) != 0;
+	}
 	*phase = GETTING;
 	fmt(b, sizeof b, "%s/.git", at);
 	if (what == COPY) {
@@ -713,11 +803,8 @@ static int work(int p, int what)
 		}
 	}
 	*phase = BUILDING;
-	if (step(build)) {
-		if (progs[p].needs)
-			printf("%s needs %s.\n", progs[p].name, progs[p].needs);
+	if (step(build))
 		return 1;
-	}
 	if (!install)
 		return 0;
 	*phase = INSTALLING;
@@ -735,7 +822,7 @@ static void start_job(int p, int what)
 	int fd[2];
 	if (pipe2(fd, O_CLOEXEC))
 		return;
-	*phase = GETTING;
+	*phase = what == REMOVE ? REMOVING : GETTING;
 	*answered = 0;
 	stopped = 0;
 	job = fork();
@@ -756,6 +843,7 @@ static void start_job(int p, int what)
 		return;
 	}
 	job_p = p;
+	job_what = what;
 	job_fd = fd[0];
 	st[p].job = RUNNING;
 }
@@ -1136,10 +1224,11 @@ static void default_dir(void)
 
 /* ------------------------------------------------------------------- view */
 
-enum { M_LIST, M_EDIT, M_THEME, M_LOG, M_HELP, M_ASK };
+enum { M_LIST, M_EDIT, M_THEME, M_LOG, M_HELP, M_ASK, M_CHANGES };
 static int mode, sel, top, log_top, editing, theme_was;
 static int list_y, list_h, row_h = 1;
-static int choice, choice_y; /* of the question about root rights */
+static int asked_for, choice, choice_y; /* the question: about INSTALL or REMOVE */
+static int renewed; /* there is a newer dcinstall than the one that runs */
 static char input[PATH_MAX];
 
 __attribute__((format(printf, 2, 3)))
@@ -1154,7 +1243,8 @@ static void say(int is_bad, const char *f, ...)
 
 static const char *state_of(int p, int *role, char *b, size_t size)
 {
-	static const char *const doing[] = { "getting…", "building…", "installing…" };
+	static const char *const doing[] = { "getting…", "building…", "installing…",
+		"removing…" };
 	const struct state *s = &st[p];
 	const struct info *i = &s->i;
 
@@ -1341,7 +1431,7 @@ static void cell_text(int p, int col, int *role, char *b, size_t size)
 static int busy(void)
 {
 	int n = job != 0;
-	for (int p = 0; p < N; p++)
+	for (int p = 0; p < JOBS; p++)
 		n += st[p].want || st[p].sudo;
 	return n;
 }
@@ -1452,10 +1542,14 @@ static void draw_below(int y, int h)
 	fmt(b, sizeof b, " %s ", progs[sel].name);
 	put(y++, 2, C, DK_ACCENT, BOLD, b);
 	put(y++, 2, C - 1, DK_TEXT, CUT, progs[sel].what);
-	if (progs[sel].needs && !i->installed) {
-		fmt(b, sizeof b, "Needs %s", progs[sel].needs);
-		put(y++, 2, C - 1, DK_DIM, CUT, b);
+	if (i->missing) {
+		put(y, 2, 13, DK_WARN, 0, "Missing");
+		fmt(b, sizeof b, "%s: %s", progs[sel].need->what,
+		    command_for(progs[sel].need->apt, progs[sel].need->dnf));
+		put(y++, 13, C - 1, DK_WARN, CUT, b);
 	}
+	if (progs[sel].note && !i->installed)
+		put(y++, 2, C - 1, DK_DIM, CUT, progs[sel].note);
 	if (i->here == CLONE) {
 		place(sel, at, sizeof at);
 		put(y, 2, 13, DK_DIM, 0, "Source");
@@ -1526,7 +1620,7 @@ static void draw_footer(void)
 		x = hint(x, "↑↓", "choose");
 		x = hint(x, "Enter", "answer");
 		hint(x, "Esc", "no");
-	} else if (mode == M_LOG) {
+	} else if (mode == M_LOG || mode == M_CHANGES) {
 		x = hint(x, "↑↓", "move");
 		hint(x, "Esc", "back");
 	} else {
@@ -1538,11 +1632,13 @@ static void draw_footer(void)
 		fmt(b, sizeof b, marks ? "install %d" : "install", marks);
 		x = hint(x, "i", b);
 		x = hint(x, "u", "updates");
+		x = hint(x, "Enter", "changes");
 		x = hint(x, "?", "help");
 		x = hint(x, "q", "quit");
 		x = hint(x, "l", "log");
 		x = hint(x, "a", "all");
 		x = hint(x, "r", "refresh");
+		x = hint(x, "Del", "remove");
 		hint(x, "t", "theme");
 	}
 }
@@ -1557,23 +1653,72 @@ static void draw_log(void)
 		put(1 + k + 1, 1, C - 1, log_role(log_line(log_top + k)), CUT, log_line(log_top + k));
 }
 
+/* The commits that an update brings, or the latest ones if there is nothing new. */
+static char changes[65536], *change[1000];
+static int change_n, change_top;
+
+static void read_changes(int p)
+{
+	char at[PATH_MAX], remote[64], range[128], *save = NULL;
+	char *argv[] = { "git", "-C", at, "log", "--no-merges", "-n", "999", "--format=%cs %s", range, "--", NULL };
+
+	place(p, at, sizeof at);
+	fmt(range, sizeof range, "HEAD");
+	if (st[p].i.newer && find_remote(at, remote, sizeof remote))
+		fmt(range, sizeof range, "HEAD..refs/remotes/%s/main", remote);
+	capture(argv, changes, sizeof changes, 0, 10);
+	change_n = change_top = 0;
+	for (char *l = strtok_r(changes, "\n", &save); l && change_n < LEN(change); l = strtok_r(NULL, "\n", &save))
+		change[change_n++] = l;
+}
+
+static void draw_changes(void)
+{
+	const struct info *i = &st[sel].i;
+	char b[256];
+	int h = R - 5, x;
+
+	fmt(b, sizeof b, "%s %s", progs[sel].name, i->version);
+	x = put(2, 2, C - 1, DK_BRIGHT, BOLD, b) + 2;
+	fmt(b, sizeof b, i->asked == ASKED ? "nothing newer on the server; the latest changes:" :
+	    "the latest changes here:");
+	if (i->newer)
+		fmt(b, sizeof b, "%d newer commit%s on the server%s%s", i->newer, i->newer > 1 ? "s" : "",
+		    strcmp(i->version, i->next) ? ", version " : "", strcmp(i->version, i->next) ? i->next : "");
+	if (i->newer > change_n && change_n < LEN(change) - 1)
+		fmt(b + strlen(b), sizeof b - strlen(b), "; %d of them only merge others", i->newer - change_n);
+	put(2, x, C - 1, i->newer ? DK_WARN : DK_DIM, CUT, b);
+	change_top = imax(0, imin(change_top, change_n - h));
+	if (!change_n)
+		put(4, 2, C - 1, DK_DIM, 0, "Only merges.");
+	for (int k = 0; k < h && change_top + k < change_n; k++) {
+		fmt(b, sizeof b, "%.10s", change[change_top + k]);
+		put(4 + k, 2, C - 1, DK_DIM, 0, b);
+		if (strlen(change[change_top + k]) > 11)
+			put(4 + k, 14, C - 1, DK_TEXT, CUT, change[change_top + k] + 11);
+	}
+}
+
 static void draw_help(void)
 {
 	static const char *const text[][2] = {
 		{ "Space", "select a program; a all or none" },
 		{ "u", "select those that have something newer" },
+		{ "Enter", "what an update changes" },
 		{ "g", "get the newest and build it" },
 		{ "i", "the same, and install it" },
+		{ "Del, D", "remove an installed program" },
 		{ "x", "stop the work" },
 		{ "r", "ask the servers again" },
 		{ "l", "log of what was done" },
 		{ "d p s", "directory, install target, server" },
 		{ "t", "choose a color theme" },
 		{ "Esc", "one step back; nothing selected" },
+		{ "U", "update dcinstall itself, if there is a newer one" },
 		{ "q", "quit" },
 		{ "", "" },
-		{ "", "g and i work on the selected programs, or on" },
-		{ "", "the one the bar is on. UPDATED is the date of" },
+		{ "", "g, i and Del work on the selected programs, or" },
+		{ "", "on the one the bar is on. UPDATED is the date of" },
 		{ "", "the last change, ON when it was installed." },
 	};
 	int w = imin(62, C), h = imin(LEN(text) + 4, R), x = (C - w) / 2, y = (R - h) / 2;
@@ -1585,19 +1730,6 @@ static void draw_help(void)
 		put(y + 3 + k, x + 3, x + 11, DK_ACCENT, BOLD, text[k][0]);
 		put(y + 3 + k, x + 11, x + w - 1, *text[k][0] ? DK_TEXT : DK_DIM, 0, text[k][1]);
 	}
-}
-
-static int in_path(const char *name)
-{
-	const char *path = getenv("PATH");
-	char b[PATH_MAX];
-	while (path && *path) {
-		int n = (int)strcspn(path, ":");
-		if (fmt(b, sizeof b, "%.*s/%s", n, path, name) && !access(b, X_OK))
-			return 1;
-		path += n + (path[n] == ':');
-	}
-	return 0;
 }
 
 /* The bin directory of the user, if there is one: the one in PATH, or one that
@@ -1633,6 +1765,13 @@ static int answers(int *key, char text[][160])
 	char at[PATH_MAX];
 	int n = 0, good;
 
+	if (asked_for == REMOVE) {
+		key[n] = 'y';
+		fmt(text[n++], 160, needs_root() ? "Yes. sudo asks for the password" : "Yes");
+		key[n] = 'n';
+		fmt(text[n++], 160, "No, keep");
+		return n;
+	}
 	if (in_path("sudo")) {
 		key[n] = 'y';
 		fmt(text[n++], 160, "Yes. sudo asks for the password");
@@ -1653,7 +1792,7 @@ static void draw_ask(void)
 	int key[3], n = answers(key, text), w = imin(66, C), h = n + 7, first = 1;
 	int x = (C - w) / 2, y, at;
 
-	for (int p = 0, len = 0; p < N; p++) /* do the names need another row? */
+	for (int p = 0, len = 0; p < JOBS; p++) /* do the names need another row? */
 		if (st[p].sudo && (len += (int)strlen(progs[p].name) + 2) > w - 8) {
 			h++;
 			len = 0;
@@ -1661,11 +1800,11 @@ static void draw_ask(void)
 	y = imax(1, (R - h) / 2);
 	for (int k = 0; k < h; k++)
 		fill(y + k, x, w, COL(DK_PANEL));
-	fmt(b, sizeof b, "Install to %s/bin?", tilde(prefix));
+	fmt(b, sizeof b, asked_for == REMOVE ? "Remove from %s/bin?" : "Install to %s/bin?", tilde(prefix));
 	put(++y, x + 3, x + w - 2, DK_BRIGHT, BOLD | CUT, b);
 	at = x + 3;
 	y++;
-	for (int p = 0; p < N; p++) {
+	for (int p = 0; p < JOBS; p++) {
 		if (!st[p].sudo)
 			continue;
 		if (at + (int)strlen(progs[p].name) + 2 > x + w - 2) {
@@ -1678,7 +1817,8 @@ static void draw_ask(void)
 		at = put(y, at, x + w - 1, DK_ACCENT, BOLD, progs[p].name);
 		first = 0;
 	}
-	put(++y, x + 3, x + w - 2, DK_TEXT, CUT, "Built and ready. Copying there needs root rights.");
+	put(++y, x + 3, x + w - 2, DK_TEXT, CUT, asked_for == REMOVE ?
+	    "The source and your settings stay." : "Built and ready. Copying there needs root rights.");
 	choice_y = y += 2;
 	choice = imin(choice, n - 1);
 	for (int k = 0; k < n; k++, y++) {
@@ -1691,6 +1831,12 @@ static void draw_ask(void)
 	}
 }
 
+/* Can dcinstall be updated from its own source? */
+static int self_newer(void)
+{
+	return st[SELF].i.newer > 0 && !strcmp(st[SELF].i.branch, "main");
+}
+
 static void render(void)
 {
 	char b[64];
@@ -1701,8 +1847,17 @@ static void render(void)
 	for (int y = 0; y < R; y++)
 		fill(y, 0, C, COL(DK_BG));
 	fill(0, 0, C, COL(DK_PANEL));
-	put(0, put(0, 1, C, DK_ACCENT, BOLD, "dcinstall") + 2, C, DK_DIM, 0,
-	    mode == M_LOG ? "log" : "get, build and install the dc programs");
+	below = put(0, 1, C, DK_ACCENT, BOLD, "dcinstall") + 2;
+	if (mode == M_LOG || mode == M_CHANGES) {
+		put(0, below, C, DK_DIM, 0, mode == M_LOG ? "log" : "changes");
+	} else if (renewed) {
+		put(0, below, C, DK_GOOD, 0, "is updated: start it again");
+	} else if (self_newer()) {
+		fmt(b, sizeof b, "has an update itself: press U");
+		put(0, below, C, DK_WARN, 0, b);
+	} else {
+		put(0, below, C, DK_DIM, 0, "get, build and install the dc programs");
+	}
 	if (mode == M_LOG)
 		draw_spinner(0, 16);
 	for (int p = 0; p < N; p++)
@@ -1715,6 +1870,8 @@ static void render(void)
 		put(R / 2, 1, C, DK_WARN, 0, "Needs a window of 60x14 or more");
 	} else if (mode == M_LOG) {
 		draw_log();
+	} else if (mode == M_CHANGES) {
+		draw_changes();
 	} else {
 		list_y = 7;
 		/* A row for the description of each, if there is room. */
@@ -1740,27 +1897,28 @@ static void render(void)
 
 /* ---------------------------------------------------------------- actions */
 
-static const char *missing_tool(void)
+static int can_start(int what)
 {
-	const char *cc = getenv("CC");
-	return !in_path("git") ? "git" : !in_path("make") ? "make" :
-	       !(cc && *cc) && !in_path("cc") ? "a C compiler" : NULL;
+	const char *no = missing_tool();
+	char b[PATH_MAX];
+
+	if (no) {
+		say(1, "%s is not installed: %s", no, TOOLS);
+		return 0;
+	}
+	if (what == INSTALL && needs_root() && !in_path("sudo") && !home_bin(b, sizeof b)) {
+		say(1, "%s needs root rights and there is no sudo. Choose another place with p", prefix);
+		return 0;
+	}
+	return 1;
 }
 
 static void want(int what)
 {
-	int marks = 0, n = 0;
-	char b[PATH_MAX];
-	const char *no = missing_tool();
+	int marks = 0, n = 0, lacks = -1;
 
-	if (no) {
-		say(1, "%s is not installed. Try: sudo apt install git build-essential, or dnf install git gcc make", no);
+	if (!can_start(what))
 		return;
-	}
-	if (what == INSTALL && needs_root() && !in_path("sudo") && !home_bin(b, sizeof b)) {
-		say(1, "%s needs root rights and there is no sudo. Choose another place with p", prefix);
-		return;
-	}
 	for (int p = 0; p < N; p++)
 		marks += st[p].marked;
 	for (int p = 0; p < N; p++) {
@@ -1769,17 +1927,67 @@ static void want(int what)
 		st[p].marked = 0;
 		if (st[p].job == RUNNING || st[p].job == WAITING)
 			continue;
+		/* Looked at again: it may have been installed after the scan. */
+		st[p].i.missing = missing(p);
+		if (st[p].i.missing == TO_BUILD) {
+			lacks = p;
+			continue;
+		}
 		st[p].want = what;
 		st[p].job = WAITING;
 		n++;
 	}
-	if (!n)
+	if (lacks >= 0)
+		say(1, "%s needs %s: %s", progs[lacks].name, progs[lacks].need->what,
+		    command_for(progs[lacks].need->apt, progs[lacks].need->dnf));
+	else if (!n)
 		say(1, "Already in the queue");
+}
+
+/* Asks first, also when no root rights are needed. */
+static void want_removed(void)
+{
+	int marks = 0, n = 0;
+
+	if (busy()) {
+		say(1, "Wait until the work is done, or stop it with x");
+		return;
+	}
+	if (needs_root() && !in_path("sudo")) {
+		say(1, "%s needs root rights and there is no sudo", prefix);
+		return;
+	}
+	for (int p = 0; p < N; p++)
+		marks += st[p].marked;
+	for (int p = 0; p < N; p++)
+		if ((marks ? st[p].marked : p == sel) && st[p].i.installed) {
+			st[p].sudo = 1;
+			n++;
+		}
+	if (!n) {
+		say(1, "Not in %s/bin", tilde(prefix));
+		return;
+	}
+	mode = M_ASK;
+	asked_for = REMOVE;
+	choice = 1; /* No */
+}
+
+static void update_self(void)
+{
+	if (!self_newer()) {
+		say(0, renewed ? "Start dcinstall again to use the new one" : "Nothing newer is known of dcinstall");
+		return;
+	}
+	if (st[SELF].job == RUNNING || st[SELF].job == WAITING || !can_start(st[SELF].i.installed ? INSTALL : GET))
+		return;
+	st[SELF].want = st[SELF].i.installed ? INSTALL : GET;
+	st[SELF].job = WAITING;
 }
 
 static void stop(void)
 {
-	for (int p = 0; p < N; p++) {
+	for (int p = 0; p < JOBS; p++) {
 		st[p].want = st[p].sudo = 0;
 		if (st[p].job == WAITING)
 			st[p].job = IDLE;
@@ -1790,12 +1998,13 @@ static void stop(void)
 	}
 }
 
-/* Installs with sudo on the normal screen, where it can ask for a password. */
-static void install_as_root(void)
+/* Installs or removes with sudo on the normal screen, where it can ask for a password. */
+static void do_as_root(int what)
 {
+	struct removal gone;
 	char at[PATH_MAX], pre[1100], b[128], line[PATH_MAX + 2048];
 	char *first[] = { "sudo", "-v", NULL };
-	char *argv[] = { "sudo", "make", "-C", at, "install", pre, NULL };
+	char *put_in[] = { "sudo", "make", "-C", at, "install", pre, NULL }, **argv = put_in;
 	int ok = 0, failed = 0, allowed = 0;
 	struct sigaction ign, was_int, was_quit;
 
@@ -1806,19 +2015,25 @@ static void install_as_root(void)
 	fflush(tty_out);
 	tui_leave();
 	fmt(pre, sizeof pre, "PREFIX=%s", prefix);
-	printf("\nInstalling to %s needs root rights:", prefix);
-	for (int p = 0; p < N; p++)
+	printf("\n%s %s needs root rights:", what == REMOVE ? "Removing from" : "Installing to", prefix);
+	for (int p = 0; p < JOBS; p++)
 		if (st[p].sudo)
 			printf(" %s", progs[p].name);
 	printf("\n");
-	for (int p = -1; p < N; p++) {
+	for (int p = -1; p < JOBS; p++) {
 		pid_t pid;
 		int bad;
 		if (p >= 0 && !st[p].sudo)
 			continue;
 		if (p >= 0) {
 			place(p, at, sizeof at);
-			fmt(line, sizeof line, "$ sudo make -C %s install %s", at, pre);
+			if (what == REMOVE) {
+				how_to_remove(p, &gone);
+				argv = gone.argv;
+			}
+			fmt(line, sizeof line, "$");
+			for (int k = 0; argv[k]; k++)
+				fmt(line + strlen(line), sizeof line - strlen(line), " %s", argv[k]);
 			printf("%s\n", line);
 			log_add(line);
 		}
@@ -1837,10 +2052,12 @@ static void install_as_root(void)
 			allowed = !bad;
 			continue;
 		}
-		fmt(b, sizeof b, "%s %s", progs[p].name, bad ? "was not installed" : "is installed");
+		fmt(b, sizeof b, "%s %s", progs[p].name, what == REMOVE ?
+		    bad ? "was not removed" : "is removed" : bad ? "was not installed" : "is installed");
 		log_add(b);
 		st[p].sudo = 0;
 		st[p].job = bad ? FAILED : IDLE;
+		renewed |= p == SELF && !bad;
 		ok += !bad;
 		failed += bad;
 		start_scan(p, 0);
@@ -1861,11 +2078,11 @@ static void install_as_root(void)
 	sigaction(SIGQUIT, &was_quit, NULL);
 	tui_enter();
 	if (!allowed)
-		say(1, "Not installed: sudo did not give the rights");
+		say(1, "Not %s: sudo did not give the rights", what == REMOVE ? "removed" : "installed");
 	else if (failed)
-		say(1, "%d installed, %d failed", ok, failed);
+		say(1, "%d %s, %d failed", ok, what == REMOVE ? "removed" : "installed", failed);
 	else
-		say(0, "%d installed to %s/bin", ok, tilde(prefix));
+		say(0, "%d %s %s/bin", ok, what == REMOVE ? "removed from" : "installed to", tilde(prefix));
 }
 
 static void next_job(void)
@@ -1874,7 +2091,7 @@ static void next_job(void)
 
 	if (job)
 		return;
-	for (int p = 0; p < N; p++) {
+	for (int p = 0; p < JOBS; p++) {
 		waiting += st[p].want != 0;
 		sudo += st[p].sudo;
 		/* A scan may have the repository locked. */
@@ -1891,6 +2108,7 @@ static void next_job(void)
 	/* A theme that is being chosen is finished first. */
 	if (!waiting && sudo && mode != M_THEME && mode != M_ASK) {
 		mode = M_ASK;
+		asked_for = INSTALL;
 		choice = 0;
 		*notice = 0;
 	}
@@ -1923,7 +2141,8 @@ static void read_job(void)
 	} else if (bad) {
 		say(1, "%s failed. The log is in l", progs[p].name);
 	} else {
-		say(0, "%s is ready", progs[p].name);
+		say(0, job_what == REMOVE ? "%s is removed" : "%s is ready", progs[p].name);
+		renewed |= p == SELF;
 	}
 	if (*answered)
 		st[p].i.asked = ASKED;
@@ -1938,21 +2157,33 @@ static void use_theme(int i)
 
 /* ------------------------------------------------------------------- keys */
 
-enum { K_UP = 1000, K_DOWN, K_PGUP, K_PGDN, K_HOME, K_END, K_ESC, K_NONE };
+enum { K_UP = 1000, K_DOWN, K_PGUP, K_PGDN, K_HOME, K_END, K_DEL, K_ESC, K_NONE };
 
-/* The answer to the question about root rights. */
+/* The answer to the question. */
 static void answer(int k)
 {
 	char at[PATH_MAX];
 	int n = 0;
 
 	mode = M_LIST;
+	if (asked_for == REMOVE)
+		for (int p = 0; p < N; p++)
+			st[p].marked = 0;
 	if (k == 'y') {
-		install_as_root();
+		if (asked_for != REMOVE || needs_root()) {
+			do_as_root(asked_for);
+			return;
+		}
+		for (int p = 0; p < JOBS; p++)
+			if (st[p].sudo) {
+				st[p].sudo = 0;
+				st[p].want = REMOVE;
+				st[p].job = WAITING;
+			}
 		return;
 	}
 	if (k == 'h' && home_bin(at, sizeof at) && !take(&sets[1], at)) {
-		for (int p = 0; p < N; p++) {
+		for (int p = 0; p < JOBS; p++) {
 			if (st[p].sudo) {
 				st[p].want = COPY;
 				st[p].job = WAITING;
@@ -1964,11 +2195,14 @@ static void answer(int k)
 			say(1, "The new place is in use, but not saved");
 		return;
 	}
-	for (int p = 0; p < N; p++) {
+	for (int p = 0; p < JOBS; p++) {
 		n += st[p].sudo;
 		st[p].sudo = 0;
 	}
-	say(0, "%d built, not installed", n);
+	if (asked_for == REMOVE)
+		say(0, "Nothing was removed");
+	else
+		say(0, "%d built, not installed", n);
 }
 
 static void on_ask(int k)
@@ -2097,6 +2331,13 @@ static void on_key(int k)
 			log_top = moved(log_top, k, R - 4, imax(0, log_n - (R - 3)));
 		return;
 	}
+	if (mode == M_CHANGES) {
+		if (k == K_ESC || k == 'q' || k == '\r')
+			mode = M_LIST;
+		else
+			change_top = moved(change_top, k, R - 6, imax(0, change_n - (R - 5)));
+		return;
+	}
 	switch (k) {
 	case 'q':
 		if (busy() && !again) {
@@ -2128,12 +2369,22 @@ static void on_key(int k)
 		break;
 	case 'g': want(GET); break;
 	case 'i': want(INSTALL); break;
+	case 'D': case K_DEL: want_removed(); break;
+	case 'U': update_self(); break;
+	case '\r':
+		if (st[sel].i.here != CLONE || st[sel].i.unreadable) {
+			say(1, "The source of %s is not here yet: get it with g", progs[sel].name);
+			break;
+		}
+		read_changes(sel);
+		mode = M_CHANGES;
+		break;
 	case 'x':
 		if (busy())
 			stop();
 		break;
 	case 'r':
-		for (int p = 0; p < N; p++)
+		for (int p = 0; p < JOBS; p++)
 			if (st[p].job == FAILED)
 				st[p].job = IDLE;
 		if (busy())
@@ -2163,12 +2414,12 @@ static void on_mouse(int b, int x, int y)
 	int p = row_h ? top + (y - list_y) / row_h : 0;
 
 	if (b == 64 || b == 65) {
-		if (mode == M_LIST || mode == M_LOG)
-			for (int i = mode == M_LOG ? 3 : 1; i; i--)
+		if (mode == M_LIST || mode == M_LOG || mode == M_CHANGES)
+			for (int i = mode == M_LIST ? 1 : 3; i; i--)
 				on_key(b == 64 ? K_UP : K_DOWN);
 		return;
 	}
-	if (b || mode == M_EDIT || mode == M_THEME || mode == M_LOG)
+	if (b || mode == M_EDIT || mode == M_THEME || mode == M_LOG || mode == M_CHANGES)
 		return;
 	if (mode == M_HELP) {
 		mode = M_LIST;
@@ -2216,7 +2467,7 @@ static int parse_key(const char *b, int n, int *key)
 	case 'F': *key = K_END; break;
 	case 'P': *key = '?'; break; /* F1 */
 	case '~':
-		*key = num == 11 ? '?' : num == 5 ? K_PGUP : num == 6 ? K_PGDN :
+		*key = num == 11 ? '?' : num == 3 ? K_DEL : num == 5 ? K_PGUP : num == 6 ? K_PGDN :
 		       num == 1 || num == 7 ? K_HOME : num == 4 || num == 8 ? K_END : K_NONE;
 		break;
 	case 'M':
@@ -2352,7 +2603,7 @@ static void run(void)
 	tui_enter();
 	scan_all(1);
 	if ((no = missing_tool()))
-		say(1, "%s is not installed, so nothing can be built", no);
+		say(1, "%s is not installed: %s", no, TOOLS);
 	while (!quit) {
 		next_job();
 		render();
@@ -2368,7 +2619,7 @@ static void run(void)
 		stop_group(job);
 		wait_for(job);
 	}
-	for (int p = 0; p < N; p++)
+	for (int p = 0; p < JOBS; p++)
 		if (st[p].scan) {
 			stop_group(st[p].scan);
 			wait_for(st[p].scan);
@@ -2495,28 +2746,34 @@ static void json_program(int p, int check, const char *text, int todo)
 	json_pair("state", text, "\n    }");
 }
 
-/* Prints all that is known. Returns what the program ends with: 1 if the
- * servers were asked and something needs a look. */
-static int list(int check, int json)
+/* Looks at all of them. Returns 0 if it was interrupted. */
+static int scan_and_wait(int ask)
 {
-	struct look all, l;
-	char text[1024], b[96], look[80 + 16], owns[256] = "", todos[256] = "";
-	int left = 1, todo, any = 0, first = 1;
-
-	listing = 1;
-	scan_all(check);
+	int left = 1;
+	scan_all(ask);
 	while (left && !quit) {
 		wait_events(0);
 		left = 0;
 		for (int p = 0; p < ALL; p++)
 			left += st[p].scan != 0;
 	}
-	if (quit) {
-		for (int p = 0; p < ALL; p++)
-			if (st[p].scan)
-				stop_group(st[p].scan);
+	for (int p = 0; p < ALL && quit; p++)
+		if (st[p].scan)
+			stop_group(st[p].scan);
+	return !quit;
+}
+
+/* Prints all that is known. Returns what the program ends with: 1 if the
+ * servers were asked and something needs a look. */
+static int list(int check, int json)
+{
+	struct look all, l;
+	char text[1024], b[96], look[80 + 16], owns[256] = "", todos[256] = "";
+	int todo, any = 0, first = 1;
+
+	listing = 1;
+	if (!scan_and_wait(check))
 		return 130;
-	}
 	shared_look(&all);
 	if (json) {
 		printf("{\n  ");
@@ -2568,6 +2825,157 @@ static int list(int check, int json)
 	return check && any;
 }
 
+/* ----------------------------------------------------------------- update */
+
+/* Runs argv, or the work on a program if there is none. What it says is shown only
+ * if it fails. */
+static int quietly(int p, int what, char *const argv[])
+{
+	FILE *f = tmpfile();
+	char b[4096];
+	size_t n;
+	pid_t pid;
+	int bad;
+
+	fflush(stdout);
+	pid = f ? fork() : -1;
+	if (!pid) {
+		dup2(fileno(f), 1);
+		dup2(fileno(f), 2);
+		if (argv) {
+			execvp(argv[0], argv);
+			_exit(127);
+		}
+		if (!freopen("/dev/null", "r", stdin))
+			_exit(1);
+		n = (size_t)work(p, what);
+		fflush(stdout);
+		_exit((int)n);
+	}
+	bad = pid < 0 || wait_for(pid);
+	if (isatty(STDOUT_FILENO))
+		printf("\r\033[K");
+	if (bad && f) {
+		rewind(f);
+		while ((n = fread(b, 1, sizeof b, f)))
+			fwrite(b, 1, n, stdout);
+	}
+	if (f)
+		fclose(f);
+	return bad;
+}
+
+static int run_plain(char *const argv[])
+{
+	pid_t pid = fork();
+	if (!pid) {
+		execvp(argv[0], argv);
+		_exit(127);
+	}
+	return pid < 0 ? -1 : wait_for(pid);
+}
+
+/* Why a program must not be touched when nobody looks; NULL if it may. */
+static const char *keep_off(int p)
+{
+	static char b[128];
+	const struct info *i = &st[p].i;
+	char at[PATH_MAX];
+	char *argv[] = { "git", "-C", at, "status", "--porcelain", "-uno", NULL };
+
+	place(p, at, sizeof at);
+	if (strcmp(i->branch, "main")) {
+		fmt(b, sizeof b, "on %s, not main", *i->branch ? i->branch : "no branch");
+		return b;
+	}
+	if (i->ahead)
+		return "has commits of your own";
+	return capture(argv, b, sizeof b, 0, 30) || *b ? "has changes of your own" : NULL;
+}
+
+/* Updates what is here without any questions but the password of sudo. Installs only
+ * those that are installed already. Returns 1 if something could not be done. */
+static int update(void)
+{
+	char at[PATH_MAX], pre[1100], news[ALL][96];
+	char *allow[] = { "sudo", "true", NULL };
+	char *put_in[] = { "sudo", "make", "-C", at, "install", pre, NULL };
+	const char *why = missing_tool();
+	int bad = 0, root = needs_root(), tty = isatty(STDOUT_FILENO), allowed = -1;
+
+	if (why) {
+		fprintf(stderr, "dcinstall: %s is not installed: %s\n", why, TOOLS);
+		return 1;
+	}
+	if (!scan_and_wait(1))
+		return 130;
+	child_signals(); /* from here on Ctrl-C ends this and the child at once */
+	for (int p = 0; p < JOBS; p++) {
+		const struct info *i = &st[p].i;
+		const char *name = progs[p].name;
+		if (i->here != CLONE) {
+			if (i->installed)
+				printf("%-9s installed, but its source is not here\n", name);
+			continue;
+		}
+		if (i->asked == NO_ANSWER) {
+			printf("%-9s server not reached: %s\n", name, i->why);
+			bad = 1;
+			continue;
+		}
+		if (!i->newer && (!i->installed || i->same)) {
+			printf("%-9s up to date\n", name);
+			continue;
+		}
+		if ((why = keep_off(p))) {
+			printf("%-9s left as it is: %s\n", name, why);
+			bad |= i->newer > 0;
+			continue;
+		}
+		if (i->missing == TO_BUILD) {
+			printf("%-9s needs %s: %s\n", name, progs[p].need->what,
+			       command_for(progs[p].need->apt, progs[p].need->dnf));
+			bad = 1;
+			continue;
+		}
+		if (tty)
+			printf("%-9s building…", name);
+		if (quietly(p, i->installed && !root ? INSTALL : GET, NULL)) {
+			printf("%-9s failed\n", name);
+			bad = 1;
+			continue;
+		}
+		if (i->newer)
+			fmt(news[p], sizeof news[p], "%s%s%s, %d commit%s", i->version,
+			    strcmp(i->version, i->next) ? " to " : "", strcmp(i->version, i->next) ? i->next : "",
+			    i->newer, i->newer > 1 ? "s" : "");
+		else
+			fmt(news[p], sizeof news[p], "%s", i->version);
+		if (i->installed && root)
+			st[p].sudo = 1;
+		else
+			printf("%-9s %s, %s\n", name, news[p], i->installed ? "installed" : "built, not installed");
+	}
+	fmt(pre, sizeof pre, "PREFIX=%s", prefix);
+	for (int p = 0; p < JOBS; p++) {
+		if (!st[p].sudo)
+			continue;
+		if (allowed < 0) {
+			fflush(stdout);
+			allowed = in_path("sudo") && !run_plain(allow);
+		}
+		place(p, at, sizeof at);
+		if (!allowed || quietly(p, 0, put_in)) {
+			printf("%-9s built, but not installed: %s\n", progs[p].name,
+			       allowed ? "failed" : "no root rights");
+			bad = 1;
+		} else {
+			printf("%-9s %s, installed\n", progs[p].name, news[p]);
+		}
+	}
+	return bad;
+}
+
 static void usage(FILE *f)
 {
 	fputs("Usage: dcinstall [options]\n"
@@ -2580,6 +2988,8 @@ static void usage(FILE *f)
 	      "  -c, --check           the same, and ask the servers for something newer; ends\n"
 	      "                        with 1 if something needs a look\n"
 	      "  -j, --json            --list or --check as JSON\n"
+	      "  -u, --update          get and build what has something newer, install it if it\n"
+	      "                        was installed, and end; with 1 if something failed\n"
 	      "      --sync            for work on dckit.h: copy it to the programs\n"
 	      "      --no-mouse        leave the mouse to the terminal\n"
 	      "  -h, --help\n"
@@ -2591,16 +3001,16 @@ int main(int argc, char **argv)
 	static const struct option longs[] = {
 		{ "directory", 1, 0, 'd' }, { "prefix", 1, 0, 'p' }, { "server", 1, 0, 's' },
 		{ "theme", 1, 0, 't' }, { "list", 0, 0, 'l' }, { "check", 0, 0, 'c' },
-		{ "json", 0, 0, 'j' }, { "sync", 0, 0, 'y' }, { "no-mouse", 0, 0, 'm' },
+		{ "json", 0, 0, 'j' }, { "update", 0, 0, 'u' }, { "sync", 0, 0, 'y' }, { "no-mouse", 0, 0, 'm' },
 		{ "help", 0, 0, 'h' }, { "version", 0, 0, 'V' }, { 0, 0, 0, 0 }
 	};
 	struct dk_config shared;
 	const char *given[LEN(sets)] = { 0 }, *theme = NULL, *bad;
 	char v[PATH_MAX];
-	int o, only_list = 0, check = 0, json = 0, sync = 0;
+	int o, only_list = 0, check = 0, json = 0, sync = 0, renew = 0;
 
 	setlocale(LC_CTYPE, "");
-	while ((o = getopt_long(argc, argv, "d:p:s:t:lcjhV", longs, NULL)) != -1)
+	while ((o = getopt_long(argc, argv, "d:p:s:t:lcjuhV", longs, NULL)) != -1)
 		switch (o) {
 		case 'd': given[0] = optarg; break;
 		case 'p': given[1] = optarg; break;
@@ -2608,6 +3018,7 @@ int main(int argc, char **argv)
 		case 't': theme = optarg; break;
 		case 'l': only_list = 1; break;
 		case 'c': only_list = check = 1; break;
+		case 'u': renew = 1; break;
 		case 'y': sync = 1; break;
 		case 'j': only_list = json = 1; break;
 		case 'm': mouse = 0; break;
@@ -2615,7 +3026,7 @@ int main(int argc, char **argv)
 		case 'V': puts("dcinstall " VERSION); return 0;
 		default: usage(stderr); return 2;
 		}
-	if (optind < argc || (sync && only_list)) {
+	if (optind < argc || sync + only_list + renew > 1) {
 		usage(stderr);
 		return 2;
 	}
@@ -2681,6 +3092,8 @@ int main(int argc, char **argv)
 	setup_signals();
 	if (only_list)
 		return list(check, json);
+	if (renew)
+		return update();
 	run();
 	return 0;
 }
