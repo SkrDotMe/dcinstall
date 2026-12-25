@@ -18,17 +18,7 @@ A list of the programs that are on [GitHub](https://github.com/SkrDotMe), in the
 terminal. Choose the ones you want with `Space`, and press `g` to get and build them
 or `i` to install them as well.
 
-```
-  d Directory   ~/src
-  p Install to  /usr/local/bin  needs root rights
-  s Get from    https://github.com/SkrDotMe
-
-      PROGRAM   VERSION  UPDATED     NEWEST   INSTALLED  ON          STATE
- [ ]  dcjson    1.0.0    2026-12-23  1.0.0    1.0.0      2026-12-25  up to date
-      JSON viewer that opens large files at once: tree, search, copy
- [✓]  dcmon     1.1.0    2026-11-30  1.2.0    1.1.0      2026-12-01  update: 4 commits
-      System monitor: processor, memory, GPU, network and disks
-```
+![The programs with their versions, dates and state; three with an update are selected](screenshots/list.png)
 
 `UPDATED` is the date of the last change in the source you have, and `ON` the day the
 program was installed.
@@ -44,6 +34,10 @@ program was installed.
 | `l` | log of what was done |
 | `d`, `p`, `s` | change the directory, the install target or the server |
 
+While it works, the log is below the list:
+
+![Three programs being updated: one is built, two wait, and the log shows the commands](screenshots/build.png)
+
 - **Needs** git, make and a C compiler: `sudo apt install git build-essential` or
   `sudo dnf install git gcc make`. dcfolio needs also `libssl-dev` or `openssl-devel`.
 - **Directory:** each program is cloned to a directory of its own in it. Clones that
@@ -56,6 +50,8 @@ program was installed.
   | `y` | only `make install` is run with sudo, and sudo asks for the password |
   | `h` | install to `~/.local/bin` or `~/bin` instead, from now on; offered if you have one of them |
   | `n`, `Esc` | leave the programs built but not installed |
+
+  ![The question before installing to /usr/local/bin, gruvbox theme](screenshots/ask.png)
 
   `~/bin` gets only the programs, without their manual pages. The directory must be in
   `PATH`; the question tells if it is not. `p` changes the target back.
