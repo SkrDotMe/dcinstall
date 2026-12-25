@@ -47,6 +47,7 @@ if [ $scene = options ]; then
 "$bin" --nonsense > /dev/null 2>&1; [ $? = 2 ] || fail "unknown option"
 "$bin" -p 'a b' --list > /dev/null 2>&1; [ $? = 2 ] || fail "relative prefix"
 "$bin" -p '/a;b' --list > /dev/null 2>&1; [ $? = 2 ] || fail "prefix with ;"
+"$bin" -p /bin --list > /dev/null 2>&1; [ $? = 2 ] || fail "prefix /bin"
 "$bin" -s '--upload-pack=x' --list > /dev/null 2>&1; [ $? = 2 ] || fail "server that is an option"
 "$bin" -t nonsense --list > /dev/null 2>&1; [ $? = 2 ] || fail "unknown theme"
 "$bin" --list < /dev/null | grep -qE '^(dcrss|dcos|dc96|dcgame) ' && fail "lists what it should not"
@@ -101,6 +102,7 @@ see 'dcmon .* built, not installed'
 see 'dcjson .* built, not installed'
 key k i                            # only dcmon
 see 'dcmon +1\.0\.0 .* 1\.0\.0 .* up to date'
+see "Source +$T/src/dcmon *\$"; see "Installed +$T/usr/bin/dcmon *\$"
 [ -x "$T/usr/bin/dcmon" ] || fail "not installed"
 [ -e "$T/usr/bin/dcjson" ] && fail "installed too much"
 key End i                          # dcwar cannot be built
@@ -148,22 +150,45 @@ mkdir "$T/root" && chmod u-w "$T/root"
 if [ "$(id -u)" != 0 ]; then
 	touch "$T/refuse"
 	start -d "$T/src" -p "$T/root" -s "$T/server"
-	see 'password of sudo'; see 'dctop .* not here'
-	key End k i; see 'sudo did not give'
+	see 'needs root rights'; see 'dctop .* not here'
+	key End k i; see 'Install to .*/root/bin\?'; see '^ *dctop *$'
+	[ -e "$T/sudo.log" ] && fail "sudo before the question"
+	tm capture-pane -p | grep -q 'instead' && fail "offers a directory that is not there"
+	key n; see '1 built, not installed'; see 'dctop .* built, not installed'
+	[ -e "$T/sudo.log" ] && fail "sudo though the answer was no"
+	key i; see 'Install to'; key Enter; see 'sudo did not give'
 	see 'dctop .* failed'
 	[ -e "$T/root/bin/dctop" ] && fail "installed without rights"
 	rm "$T/refuse"
-	key i; see '1 installed to'; see 'dctop .* up to date'
+	key i; see 'Install to'; key y; see '1 installed to'; see 'dctop .* up to date'
 	end
 	grep -q "^make -C $T/src/dctop install PREFIX=$T/root$" "$T/sudo.log" || fail "sudo was not used as it should"
 	[ "$(find "$T/root/bin" -type f | wc -l)" = 1 ] || fail "installed too much with sudo"
+
+	# To the home directory instead: ~/bin gets the program only.
+	rm "$T/sudo.log"; mkdir "$HOME/bin"
+	start -d "$T/src" -p "$T/root" -s "$T/server"
+	see 'dcmon .* not here'; key Home j j j j Space Space i
+	see 'dcjson, dcmon'; see 'To ~/bin instead.*not in PATH'; key h
+	see 'Install to +~/bin *$'; see 'dcmon .* up to date'; see 'dcjson .* up to date'
+	end
+	[ "$(cd "$HOME" && find bin share 2> /dev/null | sort | tr '\n' ' ')" = "bin bin/dcjson bin/dcmon " ] || fail "wrong files in the home directory"
+	# ~/.local goes first, and has the rest as well.
+	mkdir -p "$HOME/.local/bin"
+	start -d "$T/src" -p "$T/root" -s "$T/server"
+	see 'dcmon .* built, not installed'; key Home j j j j j i
+	see 'To ~/.local/bin instead'; key Down Enter; see 'dcmon .* up to date'
+	end
+	[ -x "$HOME/.local/bin/dcmon" ] || fail "not in ~/.local/bin"
+	grep -q "^prefix = $HOME/.local$" "$C" || fail "the new place is not saved"
+	[ -e "$T/sudo.log" ] && fail "sudo for the home directory"
 fi
 ;;
 settings)
 # Settings, the theme, a small window, no server.
 start -s "$T/server"
 see 'dcinst'; key d C-u; key "$T/new" Enter; see 'Directory: '
-key p C-u; key 'x;y' Enter; see 'must begin'; key C-u; key "$T/u2" Enter; see 'Install to: '
+key p C-u; key 'x;y' Enter; see 'must begin'; key C-u; key "$T/u2/bin/" Enter; see 'Install to: .*/u2/bin *$'
 key t t t Enter; see 'Theme .* saved'
 grep -q "^directory = $T/new$" "$C" || fail "directory not saved"
 grep -q "^prefix = $T/u2$" "$C" || fail "prefix not saved"

@@ -27,7 +27,7 @@
 #define DCKIT_IMPLEMENTATION
 #include "dckit.h"
 
-#define VERSION "0.1.0"
+#define VERSION "0.2.0"
 #define SERVER "https://github.com/SkrDotMe"
 #define LEN(a) ((int)(sizeof(a) / sizeof *(a)))
 
@@ -53,7 +53,7 @@ static const struct program {
 
 enum { NOTHING, CLONE, OTHER };             /* what is in the directory */
 enum { UNASKED, ASKED, NO_ANSWER };         /* the server */
-enum { GET = 1, INSTALL };                  /* what is wanted */
+enum { GET = 1, INSTALL, COPY };            /* what is wanted; COPY: install as it is */
 enum { IDLE, WAITING, RUNNING, FAILED };    /* the last job */
 enum { GETTING, BUILDING, INSTALLING };     /* what the job is doing */
 
@@ -286,6 +286,13 @@ static int same_files(const char *a, const char *b)
 	return same;
 }
 
+static void find_built(int p, const char *at, char *out, size_t size)
+{
+	fmt(out, size, "%s/%s", at, progs[p].name);
+	if (access(out, X_OK))
+		fmt(out, size, "%s/build/%s", at, progs[p].name);
+}
+
 static void look_installed(int p, char *at, struct info *i)
 {
 	char bin[PATH_MAX], made[PATH_MAX + 64], b[1024];
@@ -303,9 +310,7 @@ static void look_installed(int p, char *at, struct info *i)
 		strftime(i->inst_date, sizeof i->inst_date, "%Y-%m-%d", &t);
 	if (!capture(ask, b, sizeof b, 0, 3))
 		find_version(i->inst_version, sizeof i->inst_version, b);
-	fmt(made, sizeof made, "%s/%s", at, progs[p].name);
-	if (access(made, X_OK))
-		fmt(made, sizeof made, "%s/build/%s", at, progs[p].name);
+	find_built(p, at, made, sizeof made);
 	i->same = same_files(bin, made);
 }
 
@@ -501,8 +506,10 @@ static int step(char *const argv[])
 	return pid < 0 ? -1 : wait_for(pid);
 }
 
-static int work(int p, int install)
+static int work(int p, int what)
 {
+	int install = what != GET;
+	char made[PATH_MAX + 64], to[PATH_MAX];
 	char at[PATH_MAX], url[1024], jobs[32], pre[1100], remote[64], ref[96], spec[160], b[4096];
 	char *clone[] = { "git", "clone", "--", url, at, NULL };
 	char *branch[] = { "git", "-C", at, "symbolic-ref", "-q", "--short", "HEAD", NULL };
@@ -510,6 +517,8 @@ static int work(int p, int install)
 	char *merge[] = { "git", "-C", at, "merge", "--ff-only", ref, NULL };
 	char *build[] = { "make", "-C", at, jobs, pre, NULL };
 	char *put_in[] = { "make", "-C", at, "install", pre, NULL };
+	char *copy[] = { "install", "-Dm755", made, to, NULL };
+	const char *home = getenv("HOME");
 
 	place(p, at, sizeof at);
 	fmt(url, sizeof url, "%s/%s.git", server, progs[p].name);
@@ -517,7 +526,9 @@ static int work(int p, int install)
 	fmt(pre, sizeof pre, "PREFIX=%s", prefix);
 	*phase = GETTING;
 	fmt(b, sizeof b, "%s/.git", at);
-	if (access(b, F_OK)) {
+	if (what == COPY) {
+		; /* it was got a moment ago */
+	} else if (access(b, F_OK)) {
 		if (step(clone))
 			return 1;
 		*answered = 1;
@@ -557,10 +568,16 @@ static int work(int p, int install)
 	if (!install)
 		return 0;
 	*phase = INSTALLING;
+	/* ~/bin is for programs only: there is no place for a manual beside it. */
+	if (home && !strcmp(prefix, home)) {
+		find_built(p, at, made, sizeof made);
+		fmt(to, sizeof to, "%s/bin/%s", prefix, progs[p].name);
+		return step(copy) != 0;
+	}
 	return step(put_in) != 0;
 }
 
-static void start_job(int p, int install)
+static void start_job(int p, int what)
 {
 	int fd[2];
 	if (pipe2(fd, O_CLOEXEC))
@@ -576,7 +593,7 @@ static void start_job(int p, int install)
 		dup2(null, 0);
 		dup2(fd[1], 1);
 		dup2(fd[1], 2);
-		_exit(work(p, install));
+		_exit(work(p, what));
 	}
 	close(fd[1]);
 	if (job < 0) {
@@ -892,6 +909,11 @@ static const char *take(const struct setting *s, const char *v)
 	n = strlen(b);
 	while (n > 1 && (b[n - 1] == '/' || b[n - 1] == ' '))
 		b[--n] = 0;
+	/* The place is shown with bin, but the makefiles add it by themselves. */
+	if (s->value == prefix && !strcmp(b, "/bin"))
+		return "cannot be /bin; /usr/bin is the same place";
+	if (s->value == prefix && n > 4 && !strcmp(b + n - 4, "/bin"))
+		b[n -= 4] = 0;
 	if (n >= s->size)
 		return "too long";
 	for (size_t i = 0; i < n; i++)
@@ -927,6 +949,16 @@ static const char *tilde(const char *v)
 	return b;
 }
 
+/* The value of a setting as it is shown and edited. */
+static const char *shown(const struct setting *s)
+{
+	char b[sizeof prefix + 8];
+	if (s->value != prefix)
+		return tilde(s->value);
+	fmt(b, sizeof b, "%s/bin", prefix);
+	return tilde(b);
+}
+
 static void default_dir(void)
 {
 	char b[PATH_MAX], c[PATH_MAX + 16];
@@ -951,9 +983,10 @@ static void default_dir(void)
 
 /* ------------------------------------------------------------------- view */
 
-enum { M_LIST, M_EDIT, M_THEME, M_LOG, M_HELP };
+enum { M_LIST, M_EDIT, M_THEME, M_LOG, M_HELP, M_ASK };
 static int mode, sel, top, log_top, editing, theme_was;
 static int list_y, list_h, row_h = 1;
+static int choice, choice_y; /* of the question about root rights */
 static char input[PATH_MAX];
 
 __attribute__((format(printf, 2, 3)))
@@ -1044,7 +1077,7 @@ static int busy(void)
 {
 	int n = job != 0;
 	for (int p = 0; p < N; p++)
-		n += st[p].want != 0;
+		n += st[p].want || st[p].sudo;
 	return n;
 }
 
@@ -1068,9 +1101,9 @@ static void draw_settings(void)
 			set(y, x, ' ', COL(DK_BG), COL(DK_ACCENT), REV);
 			continue;
 		}
-		x = put(y, 16, C - 1, DK_TEXT, CUT, tilde(sets[k].value));
+		x = put(y, 16, C - 1, DK_TEXT, CUT, shown(&sets[k]));
 		if (sets[k].value == prefix && root)
-			put(y, x + 2, C - 1, DK_WARN, 0, "asks for the password of sudo");
+			put(y, x + 2, C - 1, DK_WARN, 0, "needs root rights");
 	}
 }
 
@@ -1146,7 +1179,13 @@ static void draw_below(int y, int h)
 	}
 	if (i->here == CLONE) {
 		place(sel, at, sizeof at);
-		put(y++, 2, C - 1, DK_DIM, CUT, tilde(at));
+		put(y, 2, 13, DK_DIM, 0, "Source");
+		put(y++, 13, C - 1, DK_TEXT, CUT, tilde(at));
+	}
+	if (i->installed) {
+		fmt(at, sizeof at, "%s/bin/%s", prefix, progs[sel].name);
+		put(y, 2, 13, DK_DIM, 0, "Installed");
+		put(y++, 13, C - 1, DK_TEXT, CUT, tilde(at));
 	}
 	if (i->newer)
 		fmt(b, sizeof b, "The server has %d newer commit%s, the last from %s", i->newer,
@@ -1191,6 +1230,10 @@ static void draw_footer(void)
 		x = hint(x, "Enter", "keep");
 		x = hint(x, "Ctrl-U", "clear");
 		hint(x, "Esc", "cancel");
+	} else if (mode == M_ASK) {
+		x = hint(x, "↑↓", "choose");
+		x = hint(x, "Enter", "answer");
+		hint(x, "Esc", "no");
 	} else if (mode == M_LOG) {
 		x = hint(x, "↑↓", "move");
 		hint(x, "Esc", "back");
@@ -1252,6 +1295,110 @@ static void draw_help(void)
 	}
 }
 
+static int in_path(const char *name)
+{
+	const char *path = getenv("PATH");
+	char b[PATH_MAX];
+	while (path && *path) {
+		int n = (int)strcspn(path, ":");
+		if (fmt(b, sizeof b, "%.*s/%s", n, path, name) && !access(b, X_OK))
+			return 1;
+		path += n + (path[n] == ':');
+	}
+	return 0;
+}
+
+/* The bin directory of the user, if there is one: the one in PATH, or one that
+ * exists. Returns 0 if not; 1, or 2 if it is in PATH. */
+static int home_bin(char *out, size_t size)
+{
+	static const char *const place_of[] = { "/.local", "" };
+	const char *home = getenv("HOME"), *path = getenv("PATH");
+	char b[PATH_MAX], all[8192], bin[PATH_MAX + 2];
+	int best = 0;
+
+	*out = 0;
+	if (!home || *home != '/' || !home[1])
+		return 0;
+	fmt(all, sizeof all, ":%s:", path ? path : "");
+	for (int i = 0; i < LEN(place_of); i++) {
+		int good;
+		if (!fmt(b, sizeof b, "%s%s/bin", home, place_of[i]) || !can_write(b))
+			continue;
+		fmt(bin, sizeof bin, ":%s:", b);
+		good = strstr(all, bin) ? 2 : !access(b, F_OK);
+		if (good > best) {
+			best = good;
+			fmt(out, size, "%s%s", home, place_of[i]);
+		}
+	}
+	return best;
+}
+
+/* What can be answered to the question. Returns how many. */
+static int answers(int *key, char text[][160])
+{
+	char at[PATH_MAX];
+	int n = 0, good;
+
+	if (in_path("sudo")) {
+		key[n] = 'y';
+		fmt(text[n++], 160, "Yes. sudo asks for the password");
+	}
+	if ((good = home_bin(at, sizeof at))) {
+		key[n] = 'h';
+		fmt(text[n++], 160, "To %s/bin instead%s, from now on", tilde(at),
+		    good == 2 ? "" : " (not in PATH)");
+	}
+	key[n] = 'n';
+	fmt(text[n++], 160, "No, leave as built");
+	return n;
+}
+
+static void draw_ask(void)
+{
+	char b[PATH_MAX + 64], text[3][160];
+	int key[3], n = answers(key, text), w = imin(66, C), h = n + 7, first = 1;
+	int x = (C - w) / 2, y, at;
+
+	for (int p = 0, len = 0; p < N; p++) /* do the names need another row? */
+		if (st[p].sudo && (len += (int)strlen(progs[p].name) + 2) > w - 8) {
+			h++;
+			len = 0;
+		}
+	y = imax(1, (R - h) / 2);
+	for (int k = 0; k < h; k++)
+		fill(y + k, x, w, COL(DK_PANEL));
+	fmt(b, sizeof b, "Install to %s/bin?", tilde(prefix));
+	put(++y, x + 3, x + w - 2, DK_BRIGHT, BOLD | CUT, b);
+	at = x + 3;
+	y++;
+	for (int p = 0; p < N; p++) {
+		if (!st[p].sudo)
+			continue;
+		if (at + (int)strlen(progs[p].name) + 2 > x + w - 2) {
+			at = x + 3;
+			y++;
+			first = 1;
+		} else if (!first) {
+			at = put(y, at, x + w - 1, DK_TEXT, 0, ", ");
+		}
+		at = put(y, at, x + w - 1, DK_ACCENT, BOLD, progs[p].name);
+		first = 0;
+	}
+	put(++y, x + 3, x + w - 2, DK_TEXT, CUT, "Built and ready. Copying there needs root rights.");
+	choice_y = y += 2;
+	choice = imin(choice, n - 1);
+	for (int k = 0; k < n; k++, y++) {
+		char letter[2] = { (char)key[k], 0 };
+		int on = k == choice, attr = on ? REV : 0;
+		if (on)
+			fill(y, x + 2, w - 4, COL(DK_SEL_BG));
+		put(y, x + 3, x + 5, on ? DK_SEL_FG : DK_ACCENT, BOLD | attr, letter);
+		put(y, x + 6, x + w - 3, on ? DK_SEL_FG : DK_TEXT, CUT | attr, text[k]);
+	}
+}
+
 static void render(void)
 {
 	char b[64];
@@ -1290,25 +1437,14 @@ static void render(void)
 		draw_list();
 		if (mode == M_HELP)
 			draw_help();
+		if (mode == M_ASK)
+			draw_ask();
 	}
 	draw_footer();
 	present();
 }
 
 /* ---------------------------------------------------------------- actions */
-
-static int in_path(const char *name)
-{
-	const char *path = getenv("PATH");
-	char b[PATH_MAX];
-	while (path && *path) {
-		int n = (int)strcspn(path, ":");
-		if (fmt(b, sizeof b, "%.*s/%s", n, path, name) && !access(b, X_OK))
-			return 1;
-		path += n + (path[n] == ':');
-	}
-	return 0;
-}
 
 static const char *missing_tool(void)
 {
@@ -1320,13 +1456,14 @@ static const char *missing_tool(void)
 static void want(int what)
 {
 	int marks = 0, n = 0;
+	char b[PATH_MAX];
 	const char *no = missing_tool();
 
 	if (no) {
 		say(1, "%s is not installed. Try: sudo apt install git build-essential, or dnf install git gcc make", no);
 		return;
 	}
-	if (what == INSTALL && needs_root() && !in_path("sudo")) {
+	if (what == INSTALL && needs_root() && !in_path("sudo") && !home_bin(b, sizeof b)) {
 		say(1, "%s needs root rights and there is no sudo. Choose another place with p", prefix);
 		return;
 	}
@@ -1434,7 +1571,7 @@ static void install_as_root(void)
 	else if (failed)
 		say(1, "%d installed, %d failed", ok, failed);
 	else
-		say(0, "%d installed to %s", ok, prefix);
+		say(0, "%d installed to %s/bin", ok, tilde(prefix));
 }
 
 static void next_job(void)
@@ -1454,11 +1591,15 @@ static void next_job(void)
 		st[p].sudo = what == INSTALL && needs_root();
 		log_add("");
 		log_add(progs[p].name);
-		start_job(p, what == INSTALL && !st[p].sudo);
+		start_job(p, st[p].sudo ? GET : what);
 		return;
 	}
-	if (!waiting && sudo)
-		install_as_root();
+	/* A theme that is being chosen is finished first. */
+	if (!waiting && sudo && mode != M_THEME && mode != M_ASK) {
+		mode = M_ASK;
+		choice = 0;
+		*notice = 0;
+	}
 }
 
 static void read_job(void)
@@ -1505,6 +1646,57 @@ static void use_theme(int i)
 
 enum { K_UP = 1000, K_DOWN, K_PGUP, K_PGDN, K_HOME, K_END, K_ESC, K_NONE };
 
+/* The answer to the question about root rights. */
+static void answer(int k)
+{
+	char at[PATH_MAX];
+	int n = 0;
+
+	mode = M_LIST;
+	if (k == 'y') {
+		install_as_root();
+		return;
+	}
+	if (k == 'h' && home_bin(at, sizeof at) && !take(&sets[1], at)) {
+		for (int p = 0; p < N; p++) {
+			if (st[p].sudo) {
+				st[p].want = COPY;
+				st[p].job = WAITING;
+			}
+			st[p].sudo = 0;
+			start_scan(p, 0); /* other ones may be there */
+		}
+		if (!*own || dk_set(own, sets[1].key, prefix))
+			say(1, "The new place is in use, but not saved");
+		return;
+	}
+	for (int p = 0; p < N; p++) {
+		n += st[p].sudo;
+		st[p].sudo = 0;
+	}
+	say(0, "%d built, not installed", n);
+}
+
+static void on_ask(int k)
+{
+	char text[3][160];
+	int key[3], n = answers(key, text);
+
+	if (k == K_ESC || k == 'q')
+		k = 'n';
+	else if (k == K_UP || k == 'k')
+		choice = imax(0, choice - 1);
+	else if (k == K_DOWN || k == 'j')
+		choice = imin(n - 1, choice + 1);
+	else if (k == '\r' || k == '\n')
+		k = key[imin(choice, n - 1)];
+	for (int i = 0; i < n; i++)
+		if (k == key[i]) {
+			answer(k);
+			return;
+		}
+}
+
 static void edit_setting(int k)
 {
 	if (busy()) {
@@ -1513,7 +1705,7 @@ static void edit_setting(int k)
 	}
 	editing = k;
 	mode = M_EDIT;
-	fmt(input, sizeof input, "%s", tilde(sets[k].value));
+	fmt(input, sizeof input, "%s", shown(&sets[k]));
 }
 
 static void on_edit(int k)
@@ -1541,7 +1733,7 @@ static void on_edit(int k)
 		if (!*own || dk_set(own, s->key, s->value))
 			say(1, "In use, but not saved: %s", *own ? strerror(errno) : "no home directory");
 		else
-			say(0, "%s: %s", s->label, tilde(s->value));
+			say(0, "%s: %s", s->label, shown(s));
 		scan_again();
 	} else if (k >= 32 && k < 256 && k != 127 && n + 1 < sizeof input) {
 		input[n] = (char)k;
@@ -1594,6 +1786,10 @@ static void on_key(int k)
 			use_theme(theme_was);
 			mode = M_LIST;
 		}
+		return;
+	}
+	if (mode == M_ASK) {
+		on_ask(k);
 		return;
 	}
 	if (mode == M_HELP) {
@@ -1683,6 +1879,13 @@ static void on_mouse(int b, int x, int y)
 		return;
 	if (mode == M_HELP) {
 		mode = M_LIST;
+		return;
+	}
+	if (mode == M_ASK) {
+		char text[3][160];
+		int key[3], n = answers(key, text), w = imin(66, C);
+		if (y >= choice_y && y < choice_y + n && x >= (C - w) / 2 && x < (C + w) / 2)
+			answer(key[y - choice_y]);
 		return;
 	}
 	*notice = 0;
@@ -1912,7 +2115,7 @@ static void usage(FILE *f)
 	fputs("Usage: dcinst [options]\n"
 	      "Get, build and install the dc programs.\n\n"
 	      "  -d, --directory DIR   where the sources are, each in a directory of its own\n"
-	      "  -p, --prefix DIR      where to install, /usr/local\n"
+	      "  -p, --prefix DIR      where to install, /usr/local; programs go to DIR/bin\n"
 	      "  -s, --server URL      where to get them, " SERVER "\n"
 	      "  -t, --theme NAME      color theme\n"
 	      "  -l, --list            print the programs and their versions, and end\n"
