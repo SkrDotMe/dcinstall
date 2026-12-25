@@ -1,11 +1,107 @@
-# dckit
+# dcinstall
 
-Shared settings, color themes and key conventions for the dc programs. One C
-header, nothing but libc. Only its [tests](#tests) need more. Here is also
-[dcinst](#dcinst-gets-builds-and-installs), which installs the programs.
+Gets, builds and installs the dc programs, in the terminal. Here is also `dckit.h`: the
+settings, color themes and key conventions that the programs share. Both are plain C
+with nothing but libc. Only the [tests](#tests) need more.
 
 **No program needs this repository.** Each has its own copy of `dckit.h`, so it
 builds and runs alone, and the shared settings are optional too.
+
+## Installing programs
+
+```sh
+make
+./dcinstall
+```
+
+A list of the programs that are on [GitHub](https://github.com/SkrDotMe), in the
+terminal. Choose the ones you want with `Space`, and press `g` to get and build them
+or `i` to install them as well.
+
+```
+  d Directory   ~/src
+  p Install to  /usr/local/bin  needs root rights
+  s Get from    https://github.com/SkrDotMe
+
+      PROGRAM   VERSION  UPDATED     NEWEST   INSTALLED  ON          STATE
+ [ ]  dcjson    1.0.0    2026-12-23  1.0.0    1.0.0      2026-12-25  up to date
+      JSON viewer that opens large files at once: tree, search, copy
+ [✓]  dcmon     1.1.0    2026-11-30  1.2.0    1.1.0      2026-12-01  update: 4 commits
+      System monitor: processor, memory, GPU, network and disks
+```
+
+`UPDATED` is the date of the last change in the source you have, and `ON` the day the
+program was installed.
+
+| Key | Action |
+|---|---|
+| `Space`, `a` | select a program, all or none |
+| `u` | select those that have something newer |
+| `g` | get the newest and build it |
+| `i` | the same, and install it |
+| `x` | stop the work |
+| `r` | ask the servers again |
+| `l` | log of what was done |
+| `d`, `p`, `s` | change the directory, the install target or the server |
+
+- **Needs** git, make and a C compiler: `sudo apt install git build-essential` or
+  `sudo dnf install git gcc make`. dcfolio needs also `libssl-dev` or `openssl-devel`.
+- **Directory:** each program is cloned to a directory of its own in it. Clones that
+  are there already are used. At first it is the one that dcinstall is in, or `~/src`.
+- **Root rights:** do not start dcinstall with sudo. Getting and building are done as
+  you. If the target needs root rights, as `/usr/local` does, dcinstall asks first:
+
+  | Answer | |
+  |---|---|
+  | `y` | only `make install` is run with sudo, and sudo asks for the password |
+  | `h` | install to `~/.local/bin` or `~/bin` instead, from now on; offered if you have one of them |
+  | `n`, `Esc` | leave the programs built but not installed |
+
+  `~/bin` gets only the programs, without their manual pages. The directory must be in
+  `PATH`; the question tells if it is not. `p` changes the target back.
+- **Your own changes are safe:** a clone only goes forward on `main`. If it is on
+  another branch, or has commits that do not go with the new ones, it is left as it is
+  and the reason is in the log.
+- Settings are in `~/.config/dcinstall/config`: `directory`, `prefix` (the install
+  target without `/bin`), `server`, `theme`.
+- `--help` tells the options.
+- To remove a program, run `sudo make uninstall` in its directory. dcdocker and dcwar
+  do not have that: remove the file from `/usr/local/bin`.
+
+### Versions and themes
+
+```sh
+./dcinstall --list           # what is here; does not ask the servers
+./dcinstall --check          # asks every server of every program, too
+./dcinstall --check --json   # the same as JSON
+```
+
+```
+PROGRAM   VERSION  UPDATED     NEWEST   INSTALLED  ON          THEME              STATE
+dcmon     1.2.0    2026-12-23  1.2.0    1.2.0      2026-12-25  gruvbox            up to date
+dcnotes   0.1.0    2026-12-23  0.1.0    0.1.0      2026-12-25  nord own           origin: 1 only here
+dcrss     1.4.0    2026-12-20  1.4.1    1.4.0      2026-12-21  gruvbox            origin: 3 newer there
+
+Shared theme: gruvbox
+With a theme of their own: dcnotes
+Need a look: dcrss
+```
+
+- `--check` ends with 1 if something needs a look: something newer on a server, no
+  answer, or a `dckit.h` that differs from the one here. It fetches what is new but
+  leaves your files and branches alone, and never asks for a password.
+- The numbers in `STATE` are commits, because a program may change without a new
+  version number.
+- `THEME` is what the program starts with. `own` is set for that program only, so `t`
+  in the others does not change it; `last` is the theme dcamp had last, used when
+  nothing is shared; `unknown` means that there is no such theme. dcsaver has its own
+  in `--palette` of the variable `DCSAVER_OPTS`. In dcinstall itself the details of a
+  program tell also the file.
+- dcinstall, dcos and dcrss are in these lists if they are here, but not on its
+  screen, because they are not on GitHub.
+
+dcinstall runs on Linux and in WSL. A server at `localhost` of Windows may not answer from
+WSL, and is then shown as `cannot be asked`.
 
 ## Shared settings
 
@@ -21,7 +117,7 @@ What goes first: the command line, the program's own configuration, the shared
 settings, the default of the program. To give one program a theme of its own,
 write `theme = NAME` in its own file; `t` then changes only that.
 
-[`dcinst --list`](#versions-and-themes) tells which program has which theme.
+[`dcinstall --list`](#versions-and-themes) tells which program has which theme.
 
 Mistakes in the shared file are passed over without a message, because it may be
 newer than a program that reads it.
@@ -71,103 +167,7 @@ A key that a program cannot use this way is free for something else. In editors
 letters are text, so they use `Ctrl` keys, menus and `F1`; in dcnotes the theme is in
 `Ctrl-P`.
 
-## dcinst gets, builds and installs
-
-```sh
-make
-./dcinst
-```
-
-A list of the programs that are on [GitHub](https://github.com/SkrDotMe), in the
-terminal. Choose the ones you want with `Space`, and press `g` to get and build them
-or `i` to install them as well.
-
-```
-  d Directory   ~/src
-  p Install to  /usr/local/bin  needs root rights
-  s Get from    https://github.com/SkrDotMe
-
-      PROGRAM   VERSION  UPDATED     NEWEST   INSTALLED  ON          STATE
- [ ]  dcjson    1.0.0    2026-12-23  1.0.0    1.0.0      2026-12-25  up to date
-      JSON viewer that opens large files at once: tree, search, copy
- [✓]  dcmon     1.1.0    2026-11-30  1.2.0    1.1.0      2026-12-01  update: 4 commits
-      System monitor: processor, memory, GPU, network and disks
-```
-
-`UPDATED` is the date of the last change in the source you have, and `ON` the day the
-program was installed.
-
-| Key | Action |
-|---|---|
-| `Space`, `a` | select a program, all or none |
-| `u` | select those that have something newer |
-| `g` | get the newest and build it |
-| `i` | the same, and install it |
-| `x` | stop the work |
-| `r` | ask the servers again |
-| `l` | log of what was done |
-| `d`, `p`, `s` | change the directory, the install target or the server |
-
-- **Needs** git, make and a C compiler: `sudo apt install git build-essential` or
-  `sudo dnf install git gcc make`. dcfolio needs also `libssl-dev` or `openssl-devel`.
-- **Directory:** each program is cloned to a directory of its own in it. Clones that
-  are there already are used. At first it is the one that dckit is in, or `~/src`.
-- **Root rights:** do not start dcinst with sudo. Getting and building are done as
-  you. If the target needs root rights, as `/usr/local` does, dcinst asks first:
-
-  | Answer | |
-  |---|---|
-  | `y` | only `make install` is run with sudo, and sudo asks for the password |
-  | `h` | install to `~/.local/bin` or `~/bin` instead, from now on; offered if you have one of them |
-  | `n`, `Esc` | leave the programs built but not installed |
-
-  `~/bin` gets only the programs, without their manual pages. The directory must be in
-  `PATH`; the question tells if it is not. `p` changes the target back.
-- **Your own changes are safe:** a clone only goes forward on `main`. If it is on
-  another branch, or has commits that do not go with the new ones, it is left as it is
-  and the reason is in the log.
-- Settings are in `~/.config/dcinst/config`: `directory`, `prefix` (the install
-  target without `/bin`), `server`, `theme`.
-- `--help` tells the options.
-- To remove a program, run `sudo make uninstall` in its directory. dcdocker and dcwar
-  do not have that: remove the file from `/usr/local/bin`.
-
-### Versions and themes
-
-```sh
-./dcinst --list           # what is here; does not ask the servers
-./dcinst --check          # asks every server of every program, too
-./dcinst --check --json   # the same as JSON
-```
-
-```
-PROGRAM   VERSION  UPDATED     NEWEST   INSTALLED  ON          THEME              STATE
-dcmon     1.2.0    2026-12-23  1.2.0    1.2.0      2026-12-25  gruvbox            up to date
-dcnotes   0.1.0    2026-12-23  0.1.0    0.1.0      2026-12-25  nord own           origin: 1 only here
-dcrss     1.4.0    2026-12-20  1.4.1    1.4.0      2026-12-21  gruvbox            origin: 3 newer there
-
-Shared theme: gruvbox
-With a theme of their own: dcnotes
-Need a look: dcrss
-```
-
-- `--check` ends with 1 if something needs a look: something newer on a server, no
-  answer, or a `dckit.h` that differs from the one here. It fetches what is new but
-  leaves your files and branches alone, and never asks for a password.
-- The numbers in `STATE` are commits, because a program may change without a new
-  version number.
-- `THEME` is what the program starts with. `own` is set for that program only, so `t`
-  in the others does not change it; `last` is the theme dcamp had last, used when
-  nothing is shared; `unknown` means that there is no such theme. dcsaver has its own
-  in `--palette` of the variable `DCSAVER_OPTS`. In dcinst itself the details of a
-  program tell also the file.
-- dckit, dcos and dcrss are in these lists if they are here, but not on the screen of
-  dcinst, because they are not on GitHub.
-
-dcinst runs on Linux and in WSL. A server at `localhost` of Windows may not answer from
-WSL, and is then shown as `cannot be asked`.
-
-## Use in a program
+## dckit.h in a program
 
 ```c
 #define DCKIT_IMPLEMENTATION /* in one source file */
@@ -175,16 +175,16 @@ WSL, and is then shown as `cannot be asked`.
 ```
 
 `dckit.h` tells about the functions. After a change here run `make test` and
-`./dcinst --sync`, which updates the copies in the programs beside this one. Then build,
-test and commit each of them. `./dcinst --list` tells which copies differ. A new program
-must be added to the list at the beginning of `dcinst.c`.
+`./dcinstall --sync`, which updates the copies in the programs beside this one. Then build,
+test and commit each of them. `./dcinstall --list` tells which copies differ. A new program
+must be added to the list at the beginning of `dcinstall.c`.
 
 ### Tests
 
 `make test` needs a C compiler, make **and the libraries of AddressSanitizer and
 UndefinedBehaviorSanitizer**, which look for memory errors. Without them the linker
 says `cannot find libasan.so`. The programs themselves do not need them.
-git is needed too, and tmux for the keys of dcinst; without tmux they are not tried.
+git is needed too, and tmux for the keys of dcinstall; without tmux they are not tried.
 `make -j4 test` runs the parts side by side.
 
 | System | Install |
