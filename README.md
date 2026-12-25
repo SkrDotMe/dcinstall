@@ -175,8 +175,9 @@ WSL, and is then shown as `cannot be asked`.
 ```
 
 `dckit.h` tells about the functions. After a change here run `make test` and
-`./sync.sh`, which updates the copies in the directories beside this one.
-`./sync.sh --check` only tells which ones differ.
+`./dcinst --sync`, which updates the copies in the programs beside this one. Then build,
+test and commit each of them. `./dcinst --list` tells which copies differ. A new program
+must be added to the list at the beginning of `dcinst.c`.
 
 ### Tests
 
