@@ -35,7 +35,7 @@ release() { # NAME VERSION: a new commit on the server
 	echo "$1" > "$w/.gitignore"
 	git -C "$w" add -A && git -C "$w" commit -qm "$2" && git -C "$w" push -q origin main 2> /dev/null
 }
-row() { "$bin" --list -d "$T/src" -p "${2:-$T/usr}" -s "$T/server" | awk -v p="$1" '$1 == p { $3 = $5 = ""; print }' | tr -s ' '; }
+row() { "$bin" --list -d "$T/src" -p "${2:-$T/usr}" -s "$T/server" | awk -v p="$1" '$1 == p { $3 = $5 = $6 = ""; print }' | tr -s ' '; }
 is() { # PROGRAM TEXT
 	got=$(row "$1" "$3")
 	[ "$got" = "$1 $2" ] || fail "row \"$got\", not \"$1 $2\""
@@ -51,7 +51,7 @@ if [ $scene = options ]; then
 "$bin" -s '--upload-pack=x' --list > /dev/null 2>&1; [ $? = 2 ] || fail "server that is an option"
 "$bin" -t nonsense --list > /dev/null 2>&1; [ $? = 2 ] || fail "unknown theme"
 "$bin" --list < /dev/null | grep -qE '^(dcrss|dcos|dc96|dcgame) ' && fail "lists what it should not"
-[ "$("$bin" --list | wc -l)" = 12 ] || fail "number of programs"
+[ "$("$bin" --list | grep -c '^dc')" = 11 ] || fail "number of programs"
 exit $bad
 fi
 command -v tmux > /dev/null || { echo "dcinst: tmux is not here, so no keys were tried"; exit 0; }

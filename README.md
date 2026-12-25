@@ -21,31 +21,7 @@ What goes first: the command line, the program's own configuration, the shared
 settings, the default of the program. To give one program a theme of its own,
 write `theme = NAME` in its own file; `t` then changes only that.
 
-### Which program has which theme
-
-```sh
-./themes.sh
-```
-
-```
-PROGRAM    THEME          SET      FILE
-dcmon      gruvbox        shared   ~/.config/dc/config
-dcnotes    nord           own      ~/.config/dcnotes/config
-...
-Shared theme: gruvbox
-With a theme of their own: dcnotes
-```
-
-| Set | Meaning |
-|---|---|
-| `own` | the program has its own theme, so `t` in the others does not change it; take the `theme` line out of the file to follow the shared one |
-| `shared` | from the shared settings |
-| `last` | only dcamp: the theme it had last, used when nothing is shared |
-| `-` | nothing is set, so the look the program was made with |
-
-It only reads files, and needs nothing but a shell and awk. dcsaver has its own
-theme in `--palette` of the variable `DCSAVER_OPTS`. What is given on the command
-line of a program is not seen.
+[`dcinst --list`](#versions-and-themes) tells which program has which theme.
 
 Mistakes in the shared file are passed over without a message, because it may be
 newer than a program that reads it.
@@ -94,31 +70,6 @@ and must not be that of a built-in theme.
 A key that a program cannot use this way is free for something else. In editors
 letters are text, so they use `Ctrl` keys, menus and `F1`; in dcnotes the theme is in
 `Ctrl-P`.
-
-## Is everything up to date?
-
-```sh
-./updates.sh
-```
-
-```
-PROGRAM    VERSION   STATE
-dcmon      1.2.0     up to date
-dcrss      1.4.0     origin: 3 newer there
-dcedit     1.3.0     origin: 1 only here
-
-Not here: dcjson
-Need a look: dcrss
-```
-
-Compares the `main` of each server with the programs in the directories beside this
-one. The numbers are commits, because a program may change without a new version
-number. It fetches what is new but leaves your files and branches alone: to update,
-run `git pull` and `make install` in the directory of the program.
-
-It does not know whether an **installed** program was built from the newest code. It
-ends with 1 if something needs a look, and never asks for a password: a server that
-wants one is shown as `cannot be asked`.
 
 ## dcinst gets, builds and installs
 
@@ -177,10 +128,44 @@ program was installed.
   and the reason is in the log.
 - Settings are in `~/.config/dcinst/config`: `directory`, `prefix` (the install
   target without `/bin`), `server`, `theme`.
-- `./dcinst --list` prints the table without asking the servers. `--help` tells the
-  other options.
+- `--help` tells the options.
 - To remove a program, run `sudo make uninstall` in its directory. dcdocker and dcwar
   do not have that: remove the file from `/usr/local/bin`.
+
+### Versions and themes
+
+```sh
+./dcinst --list           # what is here; does not ask the servers
+./dcinst --check          # asks every server of every program, too
+./dcinst --check --json   # the same as JSON
+```
+
+```
+PROGRAM   VERSION  UPDATED     NEWEST   INSTALLED  ON          THEME              STATE
+dcmon     1.2.0    2026-12-23  1.2.0    1.2.0      2026-12-25  gruvbox            up to date
+dcnotes   0.1.0    2026-12-23  0.1.0    0.1.0      2026-12-25  nord own           origin: 1 only here
+dcrss     1.4.0    2026-12-20  1.4.1    1.4.0      2026-12-21  gruvbox            origin: 3 newer there
+
+Shared theme: gruvbox
+With a theme of their own: dcnotes
+Need a look: dcrss
+```
+
+- `--check` ends with 1 if something needs a look: something newer on a server, no
+  answer, or a `dckit.h` that differs from the one here. It fetches what is new but
+  leaves your files and branches alone, and never asks for a password.
+- The numbers in `STATE` are commits, because a program may change without a new
+  version number.
+- `THEME` is what the program starts with. `own` is set for that program only, so `t`
+  in the others does not change it; `last` is the theme dcamp had last, used when
+  nothing is shared; `unknown` means that there is no such theme. dcsaver has its own
+  in `--palette` of the variable `DCSAVER_OPTS`. In dcinst itself the details of a
+  program tell also the file.
+- dckit, dcos and dcrss are in these lists if they are here, but not on the screen of
+  dcinst, because they are not on GitHub.
+
+dcinst runs on Linux and in WSL. A server at `localhost` of Windows may not answer from
+WSL, and is then shown as `cannot be asked`.
 
 ## Use in a program
 
