@@ -29,7 +29,7 @@
 #define DCKIT_IMPLEMENTATION
 #include "dckit.h"
 
-#define VERSION "0.7.0"
+#define VERSION "0.7.1"
 #define SERVER "https://github.com/SkrDotMe"
 #define LEN(a) ((int)(sizeof(a) / sizeof *(a)))
 
@@ -1021,6 +1021,7 @@ static uint32_t to_ascii(uint32_t c)
 	switch (c) {
 	case 0x2500: return '-';
 	case 0x2502: return '|';
+	case 0x250c: case 0x2510: case 0x2514: case 0x2518: return '+';
 	case 0x2191: return '^';
 	case 0x2193: return 'v';
 	case 0x203a: return '>';
@@ -1101,6 +1102,27 @@ static int put(int y, int x, int end, int role, int attr, const char *s)
 		x += w;
 	}
 	return x;
+}
+
+/* A window over the rest. The line is needed: in some themes, as in that of the
+ * terminal, the panel has the color of the background. */
+static void draw_box(int y, int x, int h, int w)
+{
+	uint32_t fg = COL(DK_ACCENT);
+	for (int k = 0; k < h; k++)
+		fill(y + k, x, w, COL(DK_PANEL));
+	for (int k = 1; k < w - 1; k++) {
+		set(y, x + k, 0x2500, fg, KEEP, 0);
+		set(y + h - 1, x + k, 0x2500, fg, KEEP, 0);
+	}
+	for (int k = 1; k < h - 1; k++) {
+		set(y + k, x, 0x2502, fg, KEEP, 0);
+		set(y + k, x + w - 1, 0x2502, fg, KEEP, 0);
+	}
+	set(y, x, 0x250c, fg, KEEP, 0);
+	set(y, x + w - 1, 0x2510, fg, KEEP, 0);
+	set(y + h - 1, x, 0x2514, fg, KEEP, 0);
+	set(y + h - 1, x + w - 1, 0x2518, fg, KEEP, 0);
 }
 
 static void present(void)
@@ -1814,12 +1836,11 @@ static void draw_help(void)
 		{ "", "on the one the bar is on. UPDATED is the date of" },
 		{ "", "the last change, ON when it was installed." },
 	};
-	int w = imin(62, C), h = imin(LEN(text) + 4, R), x = (C - w) / 2, y = (R - h) / 2;
+	int w = imin(62, C), h = imin(LEN(text) + 4, R - 1), x = (C - w) / 2, y = (R - h) / 2;
 
-	for (int k = 0; k < h; k++)
-		fill(y + k, x, w, COL(DK_PANEL));
+	draw_box(y, x, h, w);
 	put(y + 1, x + 3, x + w, DK_BRIGHT, BOLD, "dcinstall " VERSION);
-	for (int k = 0; k < LEN(text) && k + 3 < h; k++) {
+	for (int k = 0; k < LEN(text) && k + 4 < h; k++) {
 		put(y + 3 + k, x + 3, x + 11, DK_ACCENT, BOLD, text[k][0]);
 		put(y + 3 + k, x + 11, x + w - 1, *text[k][0] ? DK_TEXT : DK_DIM, 0, text[k][1]);
 	}
@@ -1891,8 +1912,7 @@ static void draw_ask(void)
 			len = 0;
 		}
 	y = imax(1, (R - h) / 2);
-	for (int k = 0; k < h; k++)
-		fill(y + k, x, w, COL(DK_PANEL));
+	draw_box(y, x, h, w);
 	fmt(b, sizeof b, asked_for == REMOVE ? "Remove from %s/bin?" : "Install to %s/bin?", tilde(prefix));
 	put(++y, x + 3, x + w - 2, DK_BRIGHT, BOLD | CUT, b);
 	at = x + 3;
