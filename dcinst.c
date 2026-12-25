@@ -27,7 +27,7 @@
 #define DCKIT_IMPLEMENTATION
 #include "dckit.h"
 
-#define VERSION "0.2.0"
+#define VERSION "0.3.0"
 #define SERVER "https://github.com/SkrDotMe"
 #define LEN(a) ((int)(sizeof(a) / sizeof *(a)))
 
@@ -48,8 +48,21 @@ static const struct program {
 	{ "dctop", "Processes by program on a timeline that can be rewound", NULL },
 	{ "dcwar", "Statistics on Russia's war of aggression against Ukraine",
 	  "curl, to get the data" },
+	/* These are not on GitHub, so they are not offered on the screen. The
+	 * list tells about them if they are here. */
+	{ "dckit", "Shared settings and themes, and dcinst", NULL },
+	{ "dcos", "The other dc programs in one window, with your files beside them", NULL },
+	{ "dcrss", "RSS and Atom reader that loads full articles from the web", NULL },
 };
-#define N LEN(progs)
+#define ALL LEN(progs)
+#define N (ALL - 3)
+#define MAX_FAR 4
+
+/* The program that is built in a directory. */
+static const char *bin_of(int p)
+{
+	return strcmp(progs[p].name, "dckit") ? progs[p].name : "dcinst";
+}
 
 enum { NOTHING, CLONE, OTHER };             /* what is in the directory */
 enum { UNASKED, ASKED, NO_ANSWER };         /* the server */
@@ -63,7 +76,12 @@ struct info {
 	char version[24], date[12], next[24], next_date[12];
 	char inst_version[24], inst_date[12];
 	char branch[64], why[160];
+	int unreadable, kit; /* kit: its dckit.h is not that of dckit */
+	/* Each server, only for the list. */
+	int nfar;
+	struct far { int asked, newer, ahead; char name[32], why[120]; } far[MAX_FAR];
 };
+_Static_assert(sizeof(struct info) <= PIPE_BUF, "does not go through a pipe whole");
 
 static struct state {
 	struct info i;
@@ -71,7 +89,8 @@ static struct state {
 	int again; /* something changed during the scan */
 	pid_t scan;
 	int fd;
-} st[N];
+} st[ALL];
+static int listing; /* 1 = the list and not the screen */
 
 static char dir[PATH_MAX - 64], prefix[1024], server[512], own[PATH_MAX];
 static char *const env_reset[] = { "GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE",
@@ -188,7 +207,11 @@ static void first_line(char *out, size_t size, const char *s)
 static void reason(char *out, size_t size, const char *s)
 {
 	const char *f = strstr(s, "fatal: ");
-	first_line(out, size, f ? f + 7 : s);
+	s = f ? f + 7 : s;
+	/* The address is known already, and it would take all the room. */
+	if (!strncmp(s, "unable to access '", 18) && (f = strstr(s, "': ")))
+		s = f + 3;
+	first_line(out, size, s);
 	if (!*out)
 		fmt(out, size, "no answer");
 }
@@ -288,9 +311,9 @@ static int same_files(const char *a, const char *b)
 
 static void find_built(int p, const char *at, char *out, size_t size)
 {
-	fmt(out, size, "%s/%s", at, progs[p].name);
+	fmt(out, size, "%s/%s", at, bin_of(p));
 	if (access(out, X_OK))
-		fmt(out, size, "%s/build/%s", at, progs[p].name);
+		fmt(out, size, "%s/build/%s", at, bin_of(p));
 }
 
 static void look_installed(int p, char *at, struct info *i)
@@ -302,7 +325,7 @@ static void look_installed(int p, char *at, struct info *i)
 
 	i->installed = i->same = 0;
 	*i->inst_version = *i->inst_date = 0;
-	fmt(bin, sizeof bin, "%s/bin/%s", prefix, progs[p].name);
+	fmt(bin, sizeof bin, "%s/bin/%s", prefix, bin_of(p));
 	if (stat(bin, &s) || !S_ISREG(s.st_mode))
 		return;
 	i->installed = 1;
@@ -312,6 +335,76 @@ static void look_installed(int p, char *at, struct info *i)
 		find_version(i->inst_version, sizeof i->inst_version, b);
 	find_built(p, at, made, sizeof made);
 	i->same = same_files(bin, made);
+}
+
+/* Does the copy of dckit.h differ from that in dckit? Git on Windows may have
+ * changed the line ends. */
+static int other_kit(int p, const char *at)
+{
+	static const char *const place_of[] = { "", "/src" };
+	char a[PATH_MAX + 32], b[PATH_MAX + 32];
+	int differs = 0;
+
+	if (!strcmp(progs[p].name, "dckit"))
+		return 0;
+	fmt(a, sizeof a, "%s/dckit/dckit.h", dir);
+	for (int i = 0; i < LEN(place_of); i++) {
+		FILE *f, *g;
+		int x, y;
+		fmt(b, sizeof b, "%s%s/dckit.h", at, place_of[i]);
+		f = fopen(a, "re");
+		g = fopen(b, "re");
+		while (f && g) {
+			while ((x = getc(f)) == '\r')
+				;
+			while ((y = getc(g)) == '\r')
+				;
+			differs |= x != y;
+			if (x != y || x == EOF)
+				break;
+		}
+		if (f)
+			fclose(f);
+		if (g)
+			fclose(g);
+	}
+	return differs;
+}
+
+/* Every server of a program. The newest that is found is the newest. */
+static void scan_servers(char *at, int ask, struct info *i)
+{
+	char all[2048], b[4096], ref[96], range[128], spec[160], *save = NULL;
+	char *remotes[] = { "git", "-C", at, "remote", NULL };
+
+	capture(remotes, all, sizeof all, 0, 10);
+	for (char *name = strtok_r(all, "\n", &save); name && i->nfar < MAX_FAR;
+	     name = strtok_r(NULL, "\n", &save)) {
+		struct far *f = &i->far[i->nfar];
+		char *fetch[] = { "git", "-C", at, "fetch", "-q", name, spec, NULL };
+		char *count[] = { "git", "-C", at, "rev-list", "--count", "--left-right", range, "--", NULL };
+		if (*name == '-' || !fmt(f->name, sizeof f->name, "%s", name))
+			continue;
+		i->nfar++;
+		fmt(ref, sizeof ref, "refs/remotes/%s/main", name);
+		fmt(range, sizeof range, "HEAD...%s", ref);
+		fmt(spec, sizeof spec, "+refs/heads/main:%s", ref);
+		if (ask) {
+			f->asked = ASKED;
+			if (capture(fetch, b, sizeof b, 1, 30)) {
+				f->asked = NO_ANSWER;
+				reason(f->why, sizeof f->why, b);
+			}
+			if (i->asked != ASKED)
+				i->asked = f->asked;
+		}
+		if (!capture(count, b, sizeof b, 0, 10))
+			sscanf(b, "%d %d", &f->ahead, &f->newer);
+		if (f->newer > i->newer) {
+			i->newer = f->newer;
+			look_at(at, ref, i->next, sizeof i->next, i->next_date, sizeof i->next_date);
+		}
+	}
 }
 
 /* No directory is as good as an empty one: git clones into both. */
@@ -351,13 +444,19 @@ static void scan(int p, int ask, int fd)
 	i.here = CLONE;
 	if (capture(head, b, sizeof b, 1, 10)) {
 		i.asked = NO_ANSWER;
-		reason(i.why, sizeof i.why, b);
+		i.unreadable = 1;
+		reason(i.why, sizeof i.why, strstr(b, "single revision") ? "no commits" : b);
 		goto send;
 	}
 	capture(branch, b, sizeof b, 0, 10);
 	first_line(i.branch, sizeof i.branch, b);
 	look_at(at, "HEAD", i.version, sizeof i.version, i.date, sizeof i.date);
 	i.built = !capture(fresh, b, sizeof b, 0, 20);
+	if (listing) {
+		i.kit = other_kit(p, at);
+		scan_servers(at, ask, &i);
+		goto send;
+	}
 	if (!find_remote(at, remote, sizeof remote)) {
 		i.asked = NO_ANSWER;
 		fmt(i.why, sizeof i.why, "no server");
@@ -440,7 +539,7 @@ static void stop_group(pid_t pid)
 
 static void scan_all(int ask)
 {
-	for (int p = 0; p < N; p++)
+	for (int p = 0; p < (listing ? ALL : N); p++)
 		start_scan(p, ask);
 }
 
@@ -1042,6 +1141,118 @@ static const char *state_of(int p, int *role, char *b, size_t size)
 	       i->asked == UNASKED ? "installed" : "up to date";
 }
 
+/* The theme that a program would start with. */
+struct look {
+	char name[64], file[PATH_MAX];
+	int set, unknown;
+};
+enum { UNSET, SHARED, OWN, LAST, UNREAD };
+static const char *const set_names[] = { "default", "shared", "own", "last", "unreadable" };
+
+/* The present name of a theme, which may be given by an old one. */
+static int real_name(char *name, size_t size)
+{
+	int i = dk_theme_find(name);
+	if (i >= 0)
+		fmt(name, size, "%s", dk_theme_get(i)->name);
+	return i >= 0;
+}
+
+/* The themes that only dcamp has. */
+static int in_dcamp(char *name, size_t size)
+{
+	char path[PATH_MAX];
+	struct dirent *e;
+	size_t n = strlen(name);
+	int found = 0;
+	DIR *d;
+
+	if (!dk_path_in(path, sizeof path, "dcamp", "themes") || !(d = opendir(path)))
+		return 0;
+	while (!found && (e = readdir(d)))
+		if (strlen(e->d_name) == n + 6 && !strncasecmp(e->d_name, name, n) &&
+		    !strcmp(e->d_name + n, ".theme")) {
+			found = 1;
+			fmt(name, size, "%.*s", (int)n, e->d_name);
+		}
+	closedir(d);
+	return found;
+}
+
+/* dcsaver has its options in a variable. */
+static void palette(char *out, size_t size)
+{
+	const char *v = getenv("DCSAVER_OPTS");
+	char b[4096], *save = NULL;
+	size_t n = 0;
+	int next = 0;
+
+	*out = 0;
+	for (; v && *v && n + 1 < sizeof b; v++)
+		if (*v != '"' && *v != '\'')
+			b[n++] = *v;
+	b[n] = 0;
+	for (char *w = strtok_r(b, " \t\n", &save); w; w = strtok_r(NULL, " \t\n", &save)) {
+		if (next)
+			fmt(out, size, "%s", w);
+		next = !strcmp(w, "--palette");
+		if (!strncmp(w, "--palette=", 10))
+			fmt(out, size, "%s", w + 10);
+	}
+}
+
+static void shared_look(struct look *l)
+{
+	memset(l, 0, sizeof *l);
+	dk_config_path(l->file, sizeof l->file);
+	if (*l->file && dk_get(l->file, "theme", l->name, sizeof l->name) && *l->name) {
+		l->set = SHARED;
+		l->unknown = !real_name(l->name, sizeof l->name);
+	}
+}
+
+static void look_of(const char *program, struct look *l)
+{
+	const char *home = getenv("HOME"), *state = getenv("XDG_STATE_HOME");
+	struct look all;
+
+	shared_look(&all);
+	memset(l, 0, sizeof *l);
+	l->set = OWN;
+	dk_own_path(l->file, sizeof l->file, program);
+	if (!strcmp(program, "dcprobe") && home) /* whatever XDG_CONFIG_HOME is */
+		fmt(l->file, sizeof l->file, "%s/.config/dcprobe/config", home);
+	if (!strcmp(program, "dcamp")) {
+		/* It remembers the last theme, and uses that if none is shared. */
+		l->set = LAST;
+		fmt(l->file, sizeof l->file, "%s%s/dcamp/state", state && *state == '/' ? state :
+		    home ? home : "", state && *state == '/' ? "" : "/.local/state");
+	}
+	if (!strcmp(program, "dcsaver")) {
+		palette(l->name, sizeof l->name);
+		fmt(l->file, sizeof l->file, "DCSAVER_OPTS");
+	} else if (!access(l->file, F_OK) && access(l->file, R_OK)) {
+		l->set = UNREAD;
+		return;
+	} else {
+		dk_get(l->file, "theme", l->name, sizeof l->name);
+	}
+	/* Older versions of dcedit wrote "dark" unasked. */
+	if (!strcmp(program, "dcedit") && !strcmp(l->name, "dark"))
+		*l->name = 0;
+	if (*l->name && !(l->set == LAST && all.set && !all.unknown)) {
+		l->unknown = !(!strcmp(program, "dcedit") && !strcmp(l->name, "blue")) &&
+		             !(l->set == LAST && in_dcamp(l->name, sizeof l->name)) &&
+		             !real_name(l->name, sizeof l->name);
+		return;
+	}
+	*l = all;
+	if (!all.set || all.unknown) { /* a mistake there is passed over */
+		memset(l, 0, sizeof *l);
+		fmt(l->name, sizeof l->name, "default");
+	}
+}
+
 static struct column { const char *name; int w, from; } cols[] = {
 	{ "PROGRAM", 10, 0 }, { "VERSION", 9, 0 }, { "UPDATED", 12, 0 },
 	{ "NEWEST", 9, 76 }, { "INSTALLED", 11, 0 }, { "ON", 12, 0 }, { "STATE", 26, 0 },
@@ -1159,8 +1370,9 @@ static void draw_below(int y, int h)
 	const struct state *s = &st[sel];
 	const struct info *i = &s->i;
 	char b[PATH_MAX + 64], at[PATH_MAX];
+	int x;
 
-	for (int x = 0; x < C; x++)
+	for (x = 0; x < C; x++)
 		set(y, x, 0x2500, COL(DK_LINE), KEEP, 0);
 	if (busy()) {
 		put(y, 2, C, DK_ACCENT, 0, " Log ");
@@ -1173,7 +1385,7 @@ static void draw_below(int y, int h)
 	fmt(b, sizeof b, " %s ", progs[sel].name);
 	put(y++, 2, C, DK_ACCENT, BOLD, b);
 	put(y++, 2, C - 1, DK_TEXT, CUT, progs[sel].what);
-	if (progs[sel].needs) {
+	if (progs[sel].needs && !i->installed) {
 		fmt(b, sizeof b, "Needs %s", progs[sel].needs);
 		put(y++, 2, C - 1, DK_DIM, CUT, b);
 	}
@@ -1186,6 +1398,19 @@ static void draw_below(int y, int h)
 		fmt(at, sizeof at, "%s/bin/%s", prefix, progs[sel].name);
 		put(y, 2, 13, DK_DIM, 0, "Installed");
 		put(y++, 13, C - 1, DK_TEXT, CUT, tilde(at));
+	}
+	if (i->installed || i->here == CLONE) {
+		struct look l;
+		look_of(progs[sel].name, &l);
+		fmt(b, sizeof b, l.set == UNSET ? "%s" : l.set == SHARED ? "%s, shared" :
+		    l.set == UNREAD ? "%s?" : "%s, from ", l.name);
+		put(y, 2, 13, DK_DIM, 0, "Theme");
+		x = put(y, 13, C - 1, l.unknown ? DK_WARN : DK_TEXT, CUT, b);
+		if (l.set > SHARED)
+			x = put(y, x, C - 1, DK_TEXT, CUT, tilde(l.file));
+		if (l.unknown || l.set == UNREAD)
+			put(y, x, C - 1, DK_WARN, CUT, l.unknown ? ": no such theme" : " cannot be read");
+		y++;
 	}
 	if (i->newer)
 		fmt(b, sizeof b, "The server has %d newer commit%s, the last from %s", i->newer,
@@ -2015,8 +2240,8 @@ static void setup_signals(void)
 /* Waits for the children, and for the keyboard if keys is set. */
 static void wait_events(int keys)
 {
-	struct pollfd f[N + 2];
-	int who[N + 2], n = 0;
+	struct pollfd f[ALL + 2];
+	int who[ALL + 2], n = 0;
 
 	if (keys) {
 		who[n] = -1;
@@ -2026,7 +2251,7 @@ static void wait_events(int keys)
 		who[n] = -2;
 		f[n++] = (struct pollfd){ job_fd, POLLIN, 0 };
 	}
-	for (int p = 0; p < N; p++)
+	for (int p = 0; p < ALL; p++)
 		if (st[p].scan) {
 			who[n] = p;
 			f[n++] = (struct pollfd){ st[p].fd, POLLIN, 0 };
@@ -2081,32 +2306,196 @@ static void run(void)
 	tui_leave();
 }
 
-static void list(void)
-{
-	int left = 1, role;
-	char b[160];
+/* ------------------------------------------------------------------- list */
 
-	unicode = 0;
-	scan_all(0);
+/* What to say of a program, one thing after another. Returns 1 if there is
+ * something to do. */
+static int remarks(int p, char *out, size_t size)
+{
+	const struct info *i = &st[p].i;
+	char b[256];
+	int todo = 0, role;
+
+#define ADD(...) (fmt(b, sizeof b, __VA_ARGS__), \
+	fmt(out + strlen(out), size - strlen(out), "%s%s", *out ? "; " : "", b))
+	*out = 0;
+	if (i->unreadable) {
+		ADD("cannot be read: %s", i->why);
+		return 1;
+	}
+	if (i->here == CLONE) {
+		if (strcmp(i->branch, "main"))
+			ADD("on %s, not main", *i->branch ? i->branch : "no branch");
+		if (!i->nfar) {
+			ADD("no server");
+			todo = 1;
+		}
+		for (int k = 0; k < i->nfar; k++) {
+			const struct far *f = &i->far[k];
+			if (f->asked == NO_ANSWER) {
+				ADD("%s: cannot be asked: %s", f->name, f->why);
+				todo = 1;
+			}
+			if (f->newer)
+				ADD("%s: %d newer there", f->name, f->newer);
+			if (f->ahead)
+				ADD("%s: %d only here", f->name, f->ahead);
+			todo |= f->newer > 0;
+		}
+		if (i->kit) {
+			ADD("dckit.h differs");
+			todo = 1;
+		}
+	}
+	if (!*out)
+		ADD("%s", state_of(p, &role, b, sizeof b));
+#undef ADD
+	return todo;
+}
+
+static void json_text(const char *s)
+{
+	putchar('"');
+	while (*s) {
+		uint32_t c = decode(&s);
+		if (c == '"' || c == '\\')
+			putchar('\\');
+		encode(c);
+	}
+	putchar('"');
+}
+
+/* "key": "text", or null if there is none. */
+static void json_pair(const char *key, const char *value, const char *after)
+{
+	printf("\"%s\": ", key);
+	if (*value)
+		json_text(value);
+	else
+		printf("null");
+	fputs(after, stdout);
+}
+
+static const char *yes(int on) { return on ? "true" : "false"; }
+
+static void json_program(int p, int check, const char *text, int todo)
+{
+	const struct info *i = &st[p].i;
+	char at[PATH_MAX];
+	struct look l;
+
+	printf("    {\n      ");
+	json_pair("name", progs[p].name, ",\n      ");
+	json_pair("description", progs[p].what, ",\n      ");
+	place(p, at, sizeof at);
+	json_pair("source", i->here == CLONE ? at : "", ",\n      ");
+	json_pair("branch", i->branch, ",\n      ");
+	json_pair("version", i->version, ",\n      ");
+	json_pair("updated", i->date, ",\n      ");
+	json_pair("newest", i->newer ? i->next : i->asked == ASKED ? i->version : "", ",\n      ");
+	json_pair("newest_updated", i->newer ? i->next_date : i->asked == ASKED ? i->date : "", ",\n      ");
+	printf("\"built\": %s,\n      \"installed\": ", yes(i->built));
+	if (i->installed) {
+		fmt(at, sizeof at, "%s/bin/%s", prefix, bin_of(p));
+		printf("{ ");
+		json_pair("path", at, ", ");
+		json_pair("version", i->inst_version, ", ");
+		json_pair("date", i->inst_date, ", ");
+		printf("\"same_as_built\": %s }", yes(i->same));
+	} else {
+		printf("null");
+	}
+	look_of(bin_of(p), &l);
+	printf(",\n      \"theme\": { ");
+	json_pair("name", l.name, ", ");
+	json_pair("set", set_names[l.set], ", ");
+	json_pair("file", l.file, ", ");
+	printf("\"known\": %s },\n      \"servers\": [", yes(!l.unknown && l.set != UNREAD));
+	for (int k = 0; k < i->nfar; k++) {
+		const struct far *f = &i->far[k];
+		printf("%s\n        { ", k ? "," : "");
+		json_pair("name", f->name, ", ");
+		printf("\"answered\": %s, \"newer\": %d, \"only_here\": %d, ",
+		       f->asked == UNASKED ? "null" : yes(f->asked == ASKED), f->newer, f->ahead);
+		json_pair("error", f->why, " }");
+	}
+	printf("%s],\n      \"dckit_differs\": %s,\n      ", i->nfar ? "\n      " : "", yes(i->kit));
+	if (check)
+		printf("\"needs_a_look\": %s,\n      ", yes(todo));
+	json_pair("state", text, "\n    }");
+}
+
+/* Prints all that is known. Returns what the program ends with: 1 if the
+ * servers were asked and something needs a look. */
+static int list(int check, int json)
+{
+	struct look all, l;
+	char text[1024], b[96], look[80 + 16], owns[256] = "", todos[256] = "";
+	int left = 1, todo, any = 0, first = 1;
+
+	listing = 1;
+	scan_all(check);
 	while (left && !quit) {
 		wait_events(0);
 		left = 0;
-		for (int p = 0; p < N; p++)
+		for (int p = 0; p < ALL; p++)
 			left += st[p].scan != 0;
 	}
-	for (int p = -1; p < N; p++)
-		for (int c = 0; c < LEN(cols); c++) {
-			if (c == 3)
-				continue; /* the servers are not asked */
-			if (p < 0)
-				fmt(b, sizeof b, "%s", cols[c].name);
-			else
-				cell_text(p, c, &role, b, sizeof b);
-			if (c == LEN(cols) - 1)
-				printf("%s\n", b);
-			else
-				printf("%-*s ", cols[c].w - 1, b);
+	if (quit) {
+		for (int p = 0; p < ALL; p++)
+			if (st[p].scan)
+				stop_group(st[p].scan);
+		return 130;
+	}
+	shared_look(&all);
+	if (json) {
+		printf("{\n  ");
+		json_pair("directory", dir, ",\n  ");
+		json_pair("prefix", prefix, ",\n  ");
+		json_pair("server", server, ",\n  ");
+		json_pair("shared_theme", all.name, ",\n  ");
+		printf("\"servers_asked\": %s,\n  \"programs\": [\n", yes(check));
+	} else {
+		printf("%-9s %-8s %-11s %s%-10s %-11s %-18s %s\n", "PROGRAM", "VERSION", "UPDATED",
+		       check ? "NEWEST   " : "", "INSTALLED", "ON", "THEME", "STATE");
+	}
+	for (int p = 0; p < ALL; p++) {
+		const struct info *i = &st[p].i;
+		if (p >= N && i->here != CLONE && !i->installed)
+			continue;
+		todo = remarks(p, text, sizeof text);
+		any |= todo;
+		if (json) {
+			printf("%s", first ? "" : ",\n");
+			first = 0;
+			json_program(p, check, text, todo);
+			continue;
 		}
+		look_of(bin_of(p), &l);
+		fmt(look, sizeof look, "%s%s", l.set == UNREAD ? "?" : l.name, l.unknown ? " unknown" :
+		    l.set == OWN ? " own" : l.set == LAST ? " last" : "");
+		if (l.set == OWN)
+			fmt(owns + strlen(owns), sizeof owns - strlen(owns), " %s", bin_of(p));
+		if (todo)
+			fmt(todos + strlen(todos), sizeof todos - strlen(todos), " %s", progs[p].name);
+#define OR(s) (*(s) ? (s) : "-")
+		fmt(b, sizeof b, "%-8s ", i->newer ? OR(i->next) : i->asked == ASKED ? OR(i->version) : "-");
+		printf("%-9s %-8s %-11s %s%-10s %-11s %-18s %s\n", progs[p].name, OR(i->version),
+		       OR(i->date), check ? b : "",
+		       i->installed && !*i->inst_version ? "yes" : OR(i->inst_version),
+		       OR(i->inst_date), look, text);
+#undef OR
+	}
+	if (json) {
+		printf("\n  ]\n}\n");
+		return check && any;
+	}
+	printf("\nShared theme: %s%s\n", all.set ? all.name : "none",
+	       all.unknown ? ", but there is no such theme" : "");
+	printf("With a theme of their own:%s\n", *owns ? owns : " none");
+	if (check)
+		printf("Need a look:%s\n", *todos ? todos : " none");
+	return check && any;
 }
 
 static void usage(FILE *f)
@@ -2117,7 +2506,10 @@ static void usage(FILE *f)
 	      "  -p, --prefix DIR      where to install, /usr/local; programs go to DIR/bin\n"
 	      "  -s, --server URL      where to get them, " SERVER "\n"
 	      "  -t, --theme NAME      color theme\n"
-	      "  -l, --list            print the programs and their versions, and end\n"
+	      "  -l, --list            print the versions and themes of the programs, and end\n"
+	      "  -c, --check           the same, and ask the servers for something newer; ends\n"
+	      "                        with 1 if something needs a look\n"
+	      "  -j, --json            --list or --check as JSON\n"
 	      "      --no-mouse        leave the mouse to the terminal\n"
 	      "  -h, --help\n"
 	      "  -V, --version\n", f);
@@ -2127,22 +2519,25 @@ int main(int argc, char **argv)
 {
 	static const struct option longs[] = {
 		{ "directory", 1, 0, 'd' }, { "prefix", 1, 0, 'p' }, { "server", 1, 0, 's' },
-		{ "theme", 1, 0, 't' }, { "list", 0, 0, 'l' }, { "no-mouse", 0, 0, 'm' },
+		{ "theme", 1, 0, 't' }, { "list", 0, 0, 'l' }, { "check", 0, 0, 'c' },
+		{ "json", 0, 0, 'j' }, { "no-mouse", 0, 0, 'm' },
 		{ "help", 0, 0, 'h' }, { "version", 0, 0, 'V' }, { 0, 0, 0, 0 }
 	};
 	struct dk_config shared;
 	const char *given[LEN(sets)] = { 0 }, *theme = NULL, *bad;
 	char v[PATH_MAX];
-	int o, only_list = 0;
+	int o, only_list = 0, check = 0, json = 0;
 
 	setlocale(LC_CTYPE, "");
-	while ((o = getopt_long(argc, argv, "d:p:s:t:lhV", longs, NULL)) != -1)
+	while ((o = getopt_long(argc, argv, "d:p:s:t:lcjhV", longs, NULL)) != -1)
 		switch (o) {
 		case 'd': given[0] = optarg; break;
 		case 'p': given[1] = optarg; break;
 		case 's': given[2] = optarg; break;
 		case 't': theme = optarg; break;
 		case 'l': only_list = 1; break;
+		case 'c': only_list = check = 1; break;
+		case 'j': only_list = json = 1; break;
 		case 'm': mouse = 0; break;
 		case 'h': usage(stdout); return 0;
 		case 'V': puts("dcinst " VERSION); return 0;
@@ -2201,8 +2596,7 @@ int main(int argc, char **argv)
 	answered = phase + 1;
 	setup_signals();
 	if (only_list)
-		list();
-	else
-		run();
+		return list(check, json);
+	run();
 	return 0;
 }

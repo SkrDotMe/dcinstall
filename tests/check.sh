@@ -1,9 +1,10 @@
 #!/bin/sh
-# Tests of updates.sh, with servers that are directories.
+# Tests of dcinst --check, with servers that are directories.
 cd "$(dirname "$0")/.." || exit 1
 T=$(mktemp -d) || exit 1
 trap 'rm -rf "$T"' EXIT
 export HOME="$T" GIT_CONFIG_NOSYSTEM=1
+bin=$(readlink -f "${1:-build/dcinst}")
 unset XDG_CONFIG_HOME GIT_DIR GIT_WORK_TREE
 git config --global user.name test
 git config --global user.email test@example.com
@@ -26,22 +27,24 @@ newer() { # NAME: a commit on the server that the clone does not have
 	rm -rf "$T/other"
 }
 is() { # PROGRAM STATE
-	got=$(awk -v p="$1" '$1 == p { sub(/^[^ ]+ +[^ ]+ +/, ""); print }' "$T/out")
+	got=$(awk -v p="$1" '$1 == p { for (i = 0; i < 7; i++) sub(/^[^ ]+ +/, ""); print }' "$T/out")
 	[ "$got" = "$2" ] || fail "$1: \"$got\", not \"$2\""
 }
 
 mkdir "$T/work"
 make_repo dckit
-cp updates.sh "$T/work/dckit"
+echo x > "$T/work/dckit/script"
 commit "$T/work/dckit" script
 git -C "$T/work/dckit" push -q origin main
 make_repo dcmon
-sh "$T/work/dckit/updates.sh" > "$T/out" || fail "failed though all is new"
-is dckit "up to date"
-is dcmon "up to date"
+"$bin" --check -d "$T/work" -p "$T/none" > "$T/out" || fail "failed though all is new"
+is dckit "not built"
+is dcmon "not built"
 grep -q '^dcmon  *1\.2\.3 ' "$T/out" || fail "no version"
 grep -q '^dckit  *[0-9]*\.' "$T/out" || fail "no version of dckit"
-grep -q '^Not here: dcamp .*dcwar$' "$T/out" || fail "does not tell what is missing"
+is dcwar "not here"
+grep -q '^dcos ' "$T/out" && fail "lists dcos though it is not here"
+grep -q '^Need a look: none$' "$T/out" || fail "something needs a look"
 
 newer dcmon
 make_repo dctop && commit "$T/work/dctop" mine
@@ -57,7 +60,7 @@ git -C "$T/work/dctick" push -q second main
 newer second
 git init -q "$T/work/dcnotes"
 before=$(git -C "$T/work/dcmon" rev-parse HEAD)
-sh "$T/work/dckit/updates.sh" > "$T/out" && fail "did not fail though some are old"
+"$bin" --check -d "$T/work" -p "$T/none" > "$T/out" && fail "did not fail though some are old"
 is dcmon "origin: 1 newer there"
 is dctop "origin: 1 only here"
 is dcrss "origin: 1 newer there; origin: 1 only here"
@@ -67,10 +70,30 @@ is dcamp "no server"
 is dcfolio "second: 1 newer there"
 grep -q '^dcwar .*origin: cannot be asked' "$T/out" || fail "dcwar: no server was not noticed"
 grep -q '^dcnotes .*cannot be read: no commits' "$T/out" || fail "dcnotes: empty repository"
-grep -q '^Need a look: dcamp dcfolio dcjson dcmon dcnotes dcrss dcwar$' "$T/out" ||
+grep -q '^Need a look: dcamp dcfolio dcjson dcmon dcnotes dcwar dcrss$' "$T/out" ||
 	fail "$(tail -n 1 "$T/out")"
 [ "$before" = "$(git -C "$T/work/dcmon" rev-parse HEAD)" ] || fail "changed a branch"
 [ -z "$(git -C "$T/work/dcmon" status --porcelain)" ] || fail "changed files"
 
-[ $bad = 0 ] && echo "updates.sh: all passed" || cat "$T/out"
+# The same as JSON, and without asking.
+"$bin" --check --json -d "$T/work" -p "$T/none" > "$T/json" && fail "JSON: did not fail"
+"$bin" --json -d "$T/work" -p "$T/none" > "$T/json0" || fail "--json failed"
+grep -q '"servers_asked": false' "$T/json0" || fail "--json asked"
+if command -v python3 > /dev/null; then
+	python3 - "$T/json" "$T/json0" <<'X' || fail "JSON is not as it should"
+import json, sys
+a, b = (json.load(open(f, encoding="utf-8")) for f in sys.argv[1:])
+p = {x["name"]: x for x in a["programs"]}
+assert p["dcmon"]["servers"][0]["newer"] == 1 and p["dcmon"]["needs_a_look"]
+assert p["dcmon"]["version"] == "1.2.3" and p["dcmon"]["installed"] is None
+assert p["dcwar"]["servers"][0]["answered"] is False and p["dcwar"]["servers"][0]["error"]
+assert p["dcjson"]["dckit_differs"] and not p["dcmon"]["dckit_differs"]
+assert p["dcedit"]["branch"] == "work" and not p["dcedit"]["needs_a_look"]
+assert p["dcrss"]["servers"][0]["only_here"] == 1 and "dcos" not in p
+assert len(p["dcfolio"]["servers"]) == 2
+assert all(s["answered"] is None for x in b["programs"] for s in x["servers"])
+X
+fi
+
+[ $bad = 0 ] && echo "check: all passed" || cat "$T/out"
 exit $bad

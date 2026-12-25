@@ -11,22 +11,25 @@ dcinst: dcinst.c dckit.h
 	$(CC) $(STD) $(WARN) $(CFLAGS) $(LDFLAGS) -o $@ dcinst.c
 
 # The parts do not depend on each other: make -j4 test
-test: test-dckit test-themes test-updates test-dcinst
+test: test-dckit test-themes test-check test-dcinst
 
 test-dckit:
 	@mkdir -p build
 	$(CC) $(STD) $(WARN) $(TFLAGS) -o build/test tests/test.c -lm
 	./build/test
 
-test-themes:
-	sh tests/themes.sh
-
-test-updates:
-	sh tests/updates.sh
-
-test-dcinst:
+# Always built again, because the flags may be others than the last time.
+build-dcinst:
 	@mkdir -p build
 	$(CC) $(STD) $(WARN) $(TFLAGS) -o build/dcinst dcinst.c
+
+test-themes: build-dcinst
+	sh tests/themes.sh build/dcinst
+
+test-check: build-dcinst
+	sh tests/check.sh build/dcinst
+
+test-dcinst: build-dcinst
 	sh tests/dcinst.sh build/dcinst
 
 install: dcinst
@@ -38,4 +41,4 @@ uninstall:
 clean:
 	rm -rf build dcinst
 
-.PHONY: test test-dckit test-themes test-updates test-dcinst install uninstall clean
+.PHONY: test build-dcinst test-dckit test-themes test-check test-dcinst install uninstall clean
