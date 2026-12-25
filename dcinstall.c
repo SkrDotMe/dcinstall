@@ -1,5 +1,5 @@
 /*
- * dcinst - gets, builds and installs the dc programs
+ * dcinstall - gets, builds and installs the dc programs
  * SPDX-License-Identifier: MIT
  *
  * A list of the programs on the terminal. git, make and the compiler do the
@@ -27,7 +27,7 @@
 #define DCKIT_IMPLEMENTATION
 #include "dckit.h"
 
-#define VERSION "0.4.0"
+#define VERSION "0.5.0"
 #define SERVER "https://github.com/SkrDotMe"
 #define LEN(a) ((int)(sizeof(a) / sizeof *(a)))
 
@@ -50,19 +50,13 @@ static const struct program {
 	  "curl, to get the data" },
 	/* These are not on GitHub, so they are not offered on the screen. The
 	 * list tells about them if they are here. */
-	{ "dckit", "Shared settings and themes, and dcinst", NULL },
+	{ "dcinstall", "This program, and the themes that the dc programs share", NULL },
 	{ "dcos", "The other dc programs in one window, with your files beside them", NULL },
 	{ "dcrss", "RSS and Atom reader that loads full articles from the web", NULL },
 };
 #define ALL LEN(progs)
 #define N (ALL - 3)
 #define MAX_FAR 4
-
-/* The program that is built in a directory. */
-static const char *bin_of(int p)
-{
-	return strcmp(progs[p].name, "dckit") ? progs[p].name : "dcinst";
-}
 
 enum { NOTHING, CLONE, OTHER };             /* what is in the directory */
 enum { UNASKED, ASKED, NO_ANSWER };         /* the server */
@@ -76,7 +70,7 @@ struct info {
 	char version[24], date[12], next[24], next_date[12];
 	char inst_version[24], inst_date[12];
 	char branch[64], why[160];
-	int unreadable, kit; /* kit: its dckit.h is not that of dckit */
+	int unreadable, kit; /* kit: its dckit.h is not that of dcinstall */
 	/* Each server, only for the list. */
 	int nfar;
 	struct far { int asked, newer, ahead; char name[32], why[120]; } far[MAX_FAR];
@@ -218,16 +212,21 @@ static void reason(char *out, size_t size, const char *s)
 
 /* --------------------------------------------------------------- programs */
 
-/* The directory of a program. dcfolio was dctick, and its may still be. */
+/* The directory of a program. Some had another name before, and the directory may
+ * still have it. */
 static void place(int p, char *out, size_t size)
 {
+	static const char *const was[][2] = { { "dcfolio", "dctick" }, { "dcinstall", "dckit" } };
 	char old[PATH_MAX];
+
 	fmt(out, size, "%s/%s", dir, progs[p].name);
-	if (strcmp(progs[p].name, "dcfolio") || !access(out, F_OK))
+	if (!access(out, F_OK))
 		return;
-	fmt(old, sizeof old, "%s/dctick/.git", dir);
-	if (!access(old, F_OK))
-		fmt(out, size, "%s/dctick", dir);
+	for (int i = 0; i < LEN(was); i++) {
+		fmt(old, sizeof old, "%s/%s/.git", dir, was[i][1]);
+		if (!strcmp(progs[p].name, was[i][0]) && !access(old, F_OK))
+			fmt(out, size, "%s/%s", dir, was[i][1]);
+	}
 }
 
 /* The first number that looks like a version. */
@@ -311,9 +310,9 @@ static int same_files(const char *a, const char *b)
 
 static void find_built(int p, const char *at, char *out, size_t size)
 {
-	fmt(out, size, "%s/%s", at, bin_of(p));
+	fmt(out, size, "%s/%s", at, progs[p].name);
 	if (access(out, X_OK))
-		fmt(out, size, "%s/build/%s", at, bin_of(p));
+		fmt(out, size, "%s/build/%s", at, progs[p].name);
 }
 
 static void look_installed(int p, char *at, struct info *i)
@@ -325,7 +324,7 @@ static void look_installed(int p, char *at, struct info *i)
 
 	i->installed = i->same = 0;
 	*i->inst_version = *i->inst_date = 0;
-	fmt(bin, sizeof bin, "%s/bin/%s", prefix, bin_of(p));
+	fmt(bin, sizeof bin, "%s/bin/%s", prefix, progs[p].name);
 	if (stat(bin, &s) || !S_ISREG(s.st_mode))
 		return;
 	i->installed = 1;
@@ -365,30 +364,41 @@ static int kit_of(int p, char *out, size_t size)
 	char at[PATH_MAX];
 
 	place(p, at, sizeof at);
-	for (int i = 0; strcmp(progs[p].name, "dckit") && i < LEN(place_of); i++)
+	for (int i = 0; strcmp(progs[p].name, "dcinstall") && i < LEN(place_of); i++)
 		if (fmt(out, size, "%s%s/dckit.h", at, place_of[i]) && !access(out, F_OK))
 			return 1;
 	return 0;
 }
 
+/* The dckit.h that the others are copies of. */
+static void first_kit(char *out, size_t size)
+{
+	char at[PATH_MAX];
+	int p = 0;
+	while (strcmp(progs[p].name, "dcinstall"))
+		p++;
+	place(p, at, sizeof at);
+	fmt(out, size, "%s/dckit.h", at);
+}
+
 static int other_kit(int p)
 {
 	char a[PATH_MAX], b[PATH_MAX];
-	fmt(a, sizeof a, "%s/dckit/dckit.h", dir);
+	first_kit(a, sizeof a);
 	return kit_of(p, b, sizeof b) && !same_text(a, b);
 }
 
-/* Copies dckit.h from dckit to the programs. Returns what dcinst ends with. */
+/* Copies dckit.h from here to the programs. Returns what dcinstall ends with. */
 static int sync_kits(void)
 {
 	char from[PATH_MAX], to[PATH_MAX], *text;
 	size_t len;
 	int bad = 0;
 
-	fmt(from, sizeof from, "%s/dckit/dckit.h", dir);
+	first_kit(from, sizeof from);
 	text = dk_read(from, &len, NULL);
 	if (!text || !len) {
-		fprintf(stderr, "dcinst: %s: %s\n", from, text ? "empty" : strerror(errno));
+		fprintf(stderr, "dcinstall: %s: %s\n", from, text ? "empty" : strerror(errno));
 		free(text);
 		return 1;
 	}
@@ -406,7 +416,7 @@ static int sync_kits(void)
 		if (f && fclose(f))
 			failed = 1;
 		if (failed)
-			fprintf(stderr, "dcinst: %s: %s\n", to, strerror(errno));
+			fprintf(stderr, "dcinstall: %s: %s\n", to, strerror(errno));
 		else
 			printf("updated  %s\n", to);
 		bad |= failed;
@@ -1108,7 +1118,7 @@ static void default_dir(void)
 	ssize_t n = readlink("/proc/self/exe", b, sizeof b - 1);
 	char *s;
 
-	/* Run from the clone of dckit: the others belong beside it. */
+	/* Run from its own clone: the others belong beside it. */
 	if (n > 0) {
 		b[n] = 0;
 		if ((s = strrchr(b, '/')))
@@ -1557,7 +1567,7 @@ static void draw_help(void)
 
 	for (int k = 0; k < h; k++)
 		fill(y + k, x, w, COL(DK_PANEL));
-	put(y + 1, x + 3, x + w, DK_BRIGHT, BOLD, "dcinst " VERSION);
+	put(y + 1, x + 3, x + w, DK_BRIGHT, BOLD, "dcinstall " VERSION);
 	for (int k = 0; k < LEN(text) && k + 3 < h; k++) {
 		put(y + 3 + k, x + 3, x + 11, DK_ACCENT, BOLD, text[k][0]);
 		put(y + 3 + k, x + 11, x + w - 1, *text[k][0] ? DK_TEXT : DK_DIM, 0, text[k][1]);
@@ -1678,7 +1688,7 @@ static void render(void)
 	for (int y = 0; y < R; y++)
 		fill(y, 0, C, COL(DK_BG));
 	fill(0, 0, C, COL(DK_PANEL));
-	put(0, put(0, 1, C, DK_ACCENT, BOLD, "dcinst") + 2, C, DK_DIM, 0,
+	put(0, put(0, 1, C, DK_ACCENT, BOLD, "dcinstall") + 2, C, DK_DIM, 0,
 	    mode == M_LOG ? "log" : "get, build and install the dc programs");
 	for (int p = 0; p < N; p++)
 		asking += st[p].scan != 0;
@@ -2320,7 +2330,7 @@ static void run(void)
 	const char *no;
 
 	if (tcgetattr(STDIN_FILENO, &saved) || !isatty(STDOUT_FILENO)) {
-		fprintf(stderr, "dcinst: needs a terminal; --list does not\n");
+		fprintf(stderr, "dcinstall: needs a terminal; --list does not\n");
 		exit(1);
 	}
 	tui_enter();
@@ -2440,7 +2450,7 @@ static void json_program(int p, int check, const char *text, int todo)
 	json_pair("newest_updated", i->newer ? i->next_date : i->asked == ASKED ? i->date : "", ",\n      ");
 	printf("\"built\": %s,\n      \"installed\": ", yes(i->built));
 	if (i->installed) {
-		fmt(at, sizeof at, "%s/bin/%s", prefix, bin_of(p));
+		fmt(at, sizeof at, "%s/bin/%s", prefix, progs[p].name);
 		printf("{ ");
 		json_pair("path", at, ", ");
 		json_pair("version", i->inst_version, ", ");
@@ -2449,7 +2459,7 @@ static void json_program(int p, int check, const char *text, int todo)
 	} else {
 		printf("null");
 	}
-	look_of(bin_of(p), &l);
+	look_of(progs[p].name, &l);
 	printf(",\n      \"theme\": { ");
 	json_pair("name", l.name, ", ");
 	json_pair("set", set_names[l.set], ", ");
@@ -2515,11 +2525,11 @@ static int list(int check, int json)
 			json_program(p, check, text, todo);
 			continue;
 		}
-		look_of(bin_of(p), &l);
+		look_of(progs[p].name, &l);
 		fmt(look, sizeof look, "%s%s", l.set == UNREAD ? "?" : l.name, l.unknown ? " unknown" :
 		    l.set == OWN ? " own" : l.set == LAST ? " last" : "");
 		if (l.set == OWN)
-			fmt(owns + strlen(owns), sizeof owns - strlen(owns), " %s", bin_of(p));
+			fmt(owns + strlen(owns), sizeof owns - strlen(owns), " %s", progs[p].name);
 		if (todo)
 			fmt(todos + strlen(todos), sizeof todos - strlen(todos), " %s", progs[p].name);
 #define OR(s) (*(s) ? (s) : "-")
@@ -2544,7 +2554,7 @@ static int list(int check, int json)
 
 static void usage(FILE *f)
 {
-	fputs("Usage: dcinst [options]\n"
+	fputs("Usage: dcinstall [options]\n"
 	      "Get, build and install the dc programs.\n\n"
 	      "  -d, --directory DIR   where the sources are, each in a directory of its own\n"
 	      "  -p, --prefix DIR      where to install, /usr/local; programs go to DIR/bin\n"
@@ -2554,7 +2564,7 @@ static void usage(FILE *f)
 	      "  -c, --check           the same, and ask the servers for something newer; ends\n"
 	      "                        with 1 if something needs a look\n"
 	      "  -j, --json            --list or --check as JSON\n"
-	      "      --sync            for work on dckit: copy its dckit.h to the programs\n"
+	      "      --sync            for work on dckit.h: copy it to the programs\n"
 	      "      --no-mouse        leave the mouse to the terminal\n"
 	      "  -h, --help\n"
 	      "  -V, --version\n", f);
@@ -2586,7 +2596,7 @@ int main(int argc, char **argv)
 		case 'j': only_list = json = 1; break;
 		case 'm': mouse = 0; break;
 		case 'h': usage(stdout); return 0;
-		case 'V': puts("dcinst " VERSION); return 0;
+		case 'V': puts("dcinstall " VERSION); return 0;
 		default: usage(stderr); return 2;
 		}
 	if (optind < argc || (sync && only_list)) {
@@ -2595,7 +2605,17 @@ int main(int argc, char **argv)
 	}
 
 	dk_load(&shared);
-	dk_own_path(own, sizeof own, "dcinst");
+	dk_own_path(own, sizeof own, "dcinstall");
+	/* Its name was dcinst until version 0.5. */
+	dk_own_path(v, sizeof v, "dcinst");
+	if (access(own, F_OK) && !access(v, F_OK)) {
+		char *a = strrchr(v, '/'), *b = strrchr(own, '/');
+		*a = *b = 0;
+		o = rename(v, own);
+		*a = *b = '/';
+		if (o)
+			fmt(own, sizeof own, "%s", v);
+	}
 	default_dir();
 	take(&sets[1], "/usr/local");
 	take(&sets[2], SERVER);
@@ -2608,7 +2628,7 @@ int main(int argc, char **argv)
 			given[i] = v;
 		}
 		if (given[i] && (bad = take(&sets[i], given[i]))) {
-			fprintf(stderr, "dcinst: %s %s\n", sets[i].key, bad);
+			fprintf(stderr, "dcinstall: %s %s\n", sets[i].key, bad);
 			return 2;
 		}
 	}
@@ -2618,7 +2638,7 @@ int main(int argc, char **argv)
 	if (dk_get(own, "theme", v, sizeof v) && dk_theme_find(v) >= 0)
 		use_theme(dk_theme_find(v));
 	if (theme && dk_theme_find(theme) < 0) {
-		fprintf(stderr, "dcinst: there is no theme %s\n", theme);
+		fprintf(stderr, "dcinstall: there is no theme %s\n", theme);
 		return 2;
 	}
 	if (theme)
@@ -2638,7 +2658,7 @@ int main(int argc, char **argv)
 	phase = mmap(NULL, 2 * sizeof *phase, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);
 	tty_out = stdout;
 	if (phase == MAP_FAILED) {
-		perror("dcinst");
+		perror("dcinstall");
 		return 1;
 	}
 	answered = phase + 1;

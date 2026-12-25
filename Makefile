@@ -7,38 +7,38 @@ CHECK    = -O1 -g -fsanitize=address,undefined
 # For the tests: with CFLAGS given they are built with it, otherwise with CHECK.
 TFLAGS   = $(if $(filter file,$(origin CFLAGS)),$(CHECK),$(CFLAGS))
 
-dcinst: dcinst.c dckit.h
-	$(CC) $(STD) $(WARN) $(CFLAGS) $(LDFLAGS) -o $@ dcinst.c
+dcinstall: dcinstall.c dckit.h
+	$(CC) $(STD) $(WARN) $(CFLAGS) $(LDFLAGS) -o $@ dcinstall.c
 
 # The parts do not depend on each other: make -j4 test
-test: test-dckit test-themes test-check test-dcinst
+test: test-kit test-themes test-check test-dcinstall
 
-test-dckit:
+test-kit:
 	@mkdir -p build
 	$(CC) $(STD) $(WARN) $(TFLAGS) -o build/test tests/test.c -lm
 	./build/test
 
 # Always built again, because the flags may be others than the last time.
-build-dcinst:
+build-dcinstall:
 	@mkdir -p build
-	$(CC) $(STD) $(WARN) $(TFLAGS) -o build/dcinst dcinst.c
+	$(CC) $(STD) $(WARN) $(TFLAGS) -o build/dcinstall dcinstall.c
 
-test-themes: build-dcinst
-	sh tests/themes.sh build/dcinst
+test-themes: build-dcinstall
+	sh tests/themes.sh build/dcinstall
 
-test-check: build-dcinst
-	sh tests/check.sh build/dcinst
+test-check: build-dcinstall
+	sh tests/check.sh build/dcinstall
 
-test-dcinst: build-dcinst
-	sh tests/dcinst.sh build/dcinst
+test-dcinstall: build-dcinstall
+	sh tests/dcinstall.sh build/dcinstall
 
-install: dcinst
-	install -Dm755 dcinst $(DESTDIR)$(PREFIX)/bin/dcinst
+install: dcinstall
+	install -Dm755 dcinstall $(DESTDIR)$(PREFIX)/bin/dcinstall
 
 uninstall:
-	rm -f $(DESTDIR)$(PREFIX)/bin/dcinst
+	rm -f $(DESTDIR)$(PREFIX)/bin/dcinstall
 
 clean:
-	rm -rf build dcinst
+	rm -rf build dcinstall
 
-.PHONY: test build-dcinst test-dckit test-themes test-check test-dcinst install uninstall clean
+.PHONY: test build-dcinstall test-kit test-themes test-check test-dcinstall install uninstall clean

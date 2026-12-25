@@ -1,7 +1,7 @@
 #!/bin/sh
-# Tests of the themes in dcinst --list, with a home directory of their own.
+# Tests of the themes in dcinstall --list, with a home directory of their own.
 cd "$(dirname "$0")/.." || exit 1
-bin=$(readlink -f "${1:-build/dcinst}")
+bin=$(readlink -f "${1:-build/dcinstall}")
 unset XDG_CONFIG_HOME XDG_STATE_HOME DCSAVER_OPTS
 HOME=$(mktemp -d) && export HOME || exit 1
 trap 'rm -rf "$HOME"' EXIT

@@ -1,10 +1,10 @@
 #!/bin/sh
-# Tests of dcinst --check, with servers that are directories.
+# Tests of dcinstall --check, with servers that are directories.
 cd "$(dirname "$0")/.." || exit 1
 T=$(mktemp -d) || exit 1
 trap 'rm -rf "$T"' EXIT
 export HOME="$T" GIT_CONFIG_NOSYSTEM=1
-bin=$(readlink -f "${1:-build/dcinst}")
+bin=$(readlink -f "${1:-build/dcinstall}")
 unset XDG_CONFIG_HOME GIT_DIR GIT_WORK_TREE
 git config --global user.name test
 git config --global user.email test@example.com
@@ -32,16 +32,16 @@ is() { # PROGRAM STATE
 }
 
 mkdir "$T/work"
-make_repo dckit
-echo x > "$T/work/dckit/script"
-commit "$T/work/dckit" script
-git -C "$T/work/dckit" push -q origin main
+make_repo dcinstall
+echo x > "$T/work/dcinstall/script"
+commit "$T/work/dcinstall" script
+git -C "$T/work/dcinstall" push -q origin main
 make_repo dcmon
 "$bin" --check -d "$T/work" -p "$T/none" > "$T/out" || fail "failed though all is new"
-is dckit "not built"
+is dcinstall "not built"
 is dcmon "not built"
 grep -q '^dcmon  *1\.2\.3 ' "$T/out" || fail "no version"
-grep -q '^dckit  *[0-9]*\.' "$T/out" || fail "no version of dckit"
+grep -q '^dcinstall  *[0-9]*\.' "$T/out" || fail "no version of dcinstall"
 is dcwar "not here"
 grep -q '^dcos ' "$T/out" && fail "lists dcos though it is not here"
 grep -q '^Need a look: none$' "$T/out" || fail "something needs a look"
@@ -109,7 +109,9 @@ grep -q "^same     $T/work/dctick/dckit.h$" "$T/sync" || fail "--sync: dcfolio i
 cmp -s dckit.h "$T/work/dcjson/dckit.h" && cmp -s dckit.h "$T/work/dcedit/src/dckit.h" || fail "--sync: wrong copy"
 cmp -s "$T/crlf" "$T/work/dcmon/dckit.h" || fail "--sync changed line ends"
 [ -e "$T/work/dctop/dckit.h" ] && fail "--sync made a file"
-"$bin" --sync -d "$T/none" > /dev/null 2>&1 && fail "--sync without dckit"
+mv "$T/work/dcinstall" "$T/work/dckit" # the old name of the directory
+"$bin" --sync -d "$T/work" | grep -q '^same .*dcjson' || fail "--sync: dcinstall in dckit"
+"$bin" --sync -d "$T/none" > /dev/null 2>&1 && fail "--sync without dckit.h"
 "$bin" --sync --list > /dev/null 2>&1; [ $? = 2 ] || fail "--sync --list"
 
 [ $bad = 0 ] && echo "check: all passed" || cat "$T/out"

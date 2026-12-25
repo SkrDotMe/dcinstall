@@ -1,20 +1,20 @@
 #!/bin/sh
-# Tests of dcinst: servers that are directories, small programs that say their
+# Tests of dcinstall: servers that are directories, small programs that say their
 # version, and a sudo that only notes that it was asked. Keys are pressed in tmux.
 # The scenes have directories of their own, so they run side by side.
 cd "$(dirname "$0")/.." || exit 1
-bin=$(readlink -f "${1:-build/dcinst}")
+bin=$(readlink -f "${1:-build/dcinstall}")
 if [ -z "$2" ]; then
 	pids= bad=0
 	for s in options install careful root settings stop; do
-		sh tests/dcinst.sh "$bin" $s & pids="$pids $!"
+		sh tests/dcinstall.sh "$bin" $s & pids="$pids $!"
 	done
 	for p in $pids; do wait $p || bad=1; done
-	[ $bad = 0 ] && echo "dcinst: all passed"
+	[ $bad = 0 ] && echo "dcinstall: all passed"
 	exit $bad
 fi
 T=$(mktemp -d) || exit 1
-S=dcinst-$$-$2
+S=dcinstall-$$-$2
 trap 'tmux -L $S kill-server 2> /dev/null; chmod -R u+w "$T"; rm -rf "$T"' EXIT
 trap 'exit 1' HUP INT TERM
 export HOME="$T/home" GIT_CONFIG_NOSYSTEM=1 ASAN_OPTIONS=detect_leaks=0
@@ -24,9 +24,9 @@ git config --global user.name test
 git config --global user.email test@example.com
 git config --global init.defaultBranch main
 bad=0 scene=$2
-C=$HOME/.config/dcinst/config
+C=$HOME/.config/dcinstall/config
 
-fail() { echo "FAIL dcinst $scene: $1"; bad=1; }
+fail() { echo "FAIL dcinstall $scene: $1"; bad=1; }
 release() { # NAME VERSION: a new commit on the server
 	w=$T/work/$1
 	[ -d "$w" ] || { git init -q --bare "$T/server/$1.git"; git clone -q "$T/server/$1.git" "$w" 2> /dev/null; }
@@ -42,7 +42,7 @@ is() { # PROGRAM TEXT
 }
 
 if [ $scene = options ]; then
-"$bin" --version | grep -q '^dcinst [0-9]' || fail "--version"
+"$bin" --version | grep -q '^dcinstall [0-9]' || fail "--version"
 "$bin" --help | grep -q '^Usage' || fail "--help"
 "$bin" --nonsense > /dev/null 2>&1; [ $? = 2 ] || fail "unknown option"
 "$bin" -p 'a b' --list > /dev/null 2>&1; [ $? = 2 ] || fail "relative prefix"
@@ -52,9 +52,13 @@ if [ $scene = options ]; then
 "$bin" -t nonsense --list > /dev/null 2>&1; [ $? = 2 ] || fail "unknown theme"
 "$bin" --list < /dev/null | grep -qE '^(dcrss|dcos|dc96|dcgame) ' && fail "lists what it should not"
 [ "$("$bin" --list | grep -c '^dc')" = 11 ] || fail "number of programs"
+# The settings of dcinst, as it was before.
+mkdir -p "$HOME/.config/dcinst" && echo 'prefix = /opt/old' > "$HOME/.config/dcinst/config"
+"$bin" --json | grep -q '"prefix": "/opt/old"' || fail "old settings are not used"
+[ -f "$C" ] || fail "old settings were not moved"
 exit $bad
 fi
-command -v tmux > /dev/null || { echo "dcinst: tmux is not here, so no keys were tried"; exit 0; }
+command -v tmux > /dev/null || { echo "dcinstall: tmux is not here, so no keys were tried"; exit 0; }
 
 for p in dcjson dcmon dctop dcwar dcfolio; do release $p 1.0.0; done
 echo 'syntax error' >> "$T/work/dcwar/dcwar.c"
@@ -187,7 +191,7 @@ fi
 settings)
 # Settings, the theme, a small window, no server.
 start -s "$T/server"
-see 'dcinst'; key d C-u; key "$T/new" Enter; see 'Directory: '
+see 'dcinstall'; key d C-u; key "$T/new" Enter; see 'Directory: '
 key p C-u; key 'x;y' Enter; see 'must begin'; key C-u; key "$T/u2/bin/" Enter; see 'Install to: .*/u2/bin *$'
 key t t t Enter; see 'Theme .* saved'
 grep -q "^directory = $T/new$" "$C" || fail "directory not saved"
