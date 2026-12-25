@@ -12,6 +12,7 @@
  * through this program.
  */
 #include <ctype.h>
+#include <ftw.h>
 #include <getopt.h>
 #include <langinfo.h>
 #include <locale.h>
@@ -28,7 +29,7 @@
 #define DCKIT_IMPLEMENTATION
 #include "dckit.h"
 
-#define VERSION "0.6.0"
+#define VERSION "0.7.0"
 #define SERVER "https://github.com/SkrDotMe"
 #define LEN(a) ((int)(sizeof(a) / sizeof *(a)))
 
@@ -72,6 +73,8 @@ enum { IDLE, WAITING, RUNNING, FAILED };    /* the last job */
 enum { GETTING, BUILDING, INSTALLING, REMOVING }; /* what the job is doing */
 enum { TO_BUILD = 1, TO_RUN };              /* what cannot be done, as something is missing */
 
+enum { PLACES = 4 }; /* where a program may keep what is its own */
+
 struct info {
 	int here, built, installed, same; /* same: the built one is installed */
 	int asked, newer, ahead, missing;
@@ -79,6 +82,9 @@ struct info {
 	char inst_version[24], inst_date[12];
 	char branch[64], why[160];
 	int unreadable, kit; /* kit: its dckit.h is not that of dcinstall */
+	/* In bytes; counted last, as it may take a while. */
+	int measured;
+	int64_t source_size, inst_size, data_size[PLACES];
 	/* Each server, only for the list. */
 	int nfar;
 	struct far { int asked, newer, ahead; char name[32], why[120]; } far[MAX_FAR];
@@ -92,7 +98,8 @@ static struct state {
 	pid_t scan;
 	int fd;
 } st[ALL];
-static int listing; /* 1 = the list and not the screen */
+static int listing;   /* the list and not the screen */
+static int measuring; /* the sizes are wanted */
 
 static char dir[PATH_MAX - 64], prefix[1024], server[512], own[PATH_MAX];
 static char *const env_reset[] = { "GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE",
@@ -537,8 +544,54 @@ static int is_empty(const char *path)
 	return !n;
 }
 
-/* All about one program, sent to fd: at once what is here, and then, if the
- * server is asked, the same with its answer. */
+/* The directories where a program keeps its settings and other files. */
+static int data_place(int p, int k, char *out, size_t size)
+{
+	static const char *const of[PLACES][2] = { { "XDG_DATA_HOME", ".local/share" },
+		{ "XDG_CACHE_HOME", ".cache" }, { "XDG_STATE_HOME", ".local/state" }, { "XDG_CONFIG_HOME", ".config" } };
+	const char *x = getenv(of[k][0]), *home = getenv("HOME"), *own_cache = getenv("DCWAR_CACHE");
+
+	if (k == 1 && !strcmp(progs[p].name, "dcwar") && own_cache && *own_cache)
+		return fmt(out, size, "%s", own_cache);
+	if (x && *x == '/')
+		return fmt(out, size, "%s/%s", x, progs[p].name);
+	return home && *home == '/' && fmt(out, size, "%s/%s/%s", home, of[k][1], progs[p].name);
+}
+
+static int64_t counted;
+static int count_file(const char *path, const struct stat *s, int type, struct FTW *f)
+{
+	(void)path;
+	(void)f;
+	if (type == FTW_F)
+		counted += s->st_size;
+	return 0;
+}
+
+/* The files of a directory, or one file, in bytes. Links are not followed. */
+static int64_t size_of(const char *path)
+{
+	counted = 0;
+	nftw(path, count_file, 16, FTW_PHYS | FTW_MOUNT);
+	return counted;
+}
+
+static void measure(int p, char *at, struct info *i)
+{
+	char path[PATH_MAX];
+
+	i->measured = 1;
+	if (i->here == CLONE)
+		i->source_size = size_of(at);
+	if (i->installed && fmt(path, sizeof path, "%s/bin/%s", prefix, progs[p].name))
+		i->inst_size = size_of(path);
+	for (int k = 0; k < PLACES; k++)
+		if (data_place(p, k, path, sizeof path))
+			i->data_size[k] = size_of(path);
+}
+
+/* All about one program, sent to fd: at once what is here; then, if the server is
+ * asked, the same with its answer; and at last with the sizes. */
 static void scan(int p, int ask, int fd)
 {
 	char at[PATH_MAX], path[PATH_MAX + 64], b[4096], remote[64], ref[96], range[128], spec[160];
@@ -598,8 +651,13 @@ static void scan(int p, int ask, int fd)
 		}
 	}
 send:
+	if (listing && measuring)
+		measure(p, at, &i);
+	if (write(fd, &i, sizeof i) != sizeof i || listing || !measuring)
+		return;
+	measure(p, at, &i);
 	if (write(fd, &i, sizeof i) != sizeof i)
-		_exit(1);
+		return;
 }
 
 static void start_scan(int p, int ask)
@@ -636,6 +694,11 @@ static void read_scan(int p)
 		if (!i.asked && i.here == CLONE) { /* not asked now: what is known */
 			i.asked = st[p].i.asked;
 			memcpy(i.why, st[p].i.why, sizeof i.why);
+		}
+		if (!i.measured) { /* the old ones until they are counted */
+			i.source_size = st[p].i.source_size;
+			i.inst_size = st[p].i.inst_size;
+			memcpy(i.data_size, st[p].i.data_size, sizeof i.data_size);
 		}
 		st[p].i = i;
 		st[p].known = 1;
@@ -1521,6 +1584,29 @@ static void draw_spinner(int y, int x)
 		    COL(DK_ACCENT2), KEEP, BOLD);
 }
 
+static const char *in_units(int64_t n)
+{
+	static char b[32];
+	if (n < 1000)
+		fmt(b, sizeof b, "%d B", (int)n);
+	else if (n < 999500)
+		fmt(b, sizeof b, "%.0f kB", (double)n / 1e3);
+	else
+		fmt(b, sizeof b, n < 9950000 ? "%.1f MB" : n < 999500000 ? "%.0f MB" : "%.1f GB",
+		    (double)n / (n < 999500000 ? 1e6 : 1e9));
+	return b;
+}
+
+/* A path and what it takes; the size is seen even if the path is cut. */
+static void put_path(int y, const char *label, const char *path, int64_t size)
+{
+	const char *n = size ? in_units(size) : "";
+	int x;
+	put(y, 2, 13, DK_DIM, 0, label);
+	x = put(y, 13, C - 3 - (int)strlen(n), DK_TEXT, CUT, tilde(path));
+	put(y, x + 2, C - 1, DK_DIM, 0, n);
+}
+
 static void draw_below(int y, int h)
 {
 	const struct state *s = &st[sel];
@@ -1552,13 +1638,11 @@ static void draw_below(int y, int h)
 		put(y++, 2, C - 1, DK_DIM, CUT, progs[sel].note);
 	if (i->here == CLONE) {
 		place(sel, at, sizeof at);
-		put(y, 2, 13, DK_DIM, 0, "Source");
-		put(y++, 13, C - 1, DK_TEXT, CUT, tilde(at));
+		put_path(y++, "Source", at, i->source_size);
 	}
 	if (i->installed) {
 		fmt(at, sizeof at, "%s/bin/%s", prefix, progs[sel].name);
-		put(y, 2, 13, DK_DIM, 0, "Installed");
-		put(y++, 13, C - 1, DK_TEXT, CUT, tilde(at));
+		put_path(y++, "Installed", at, i->inst_size);
 	}
 	if (i->installed || i->here == CLONE) {
 		struct look l;
@@ -1573,6 +1657,7 @@ static void draw_below(int y, int h)
 			put(y, x, C - 1, DK_WARN, CUT, l.unknown ? ": no such theme" : " cannot be read");
 		y++;
 	}
+	*b = 0;
 	if (i->newer)
 		fmt(b, sizeof b, "The server has %d newer commit%s, the last from %s", i->newer,
 		    i->newer > 1 ? "s" : "", i->next_date);
@@ -1580,9 +1665,17 @@ static void draw_below(int y, int h)
 		fmt(b, sizeof b, "%d commit%s only here", i->ahead, i->ahead > 1 ? "s" : "");
 	else if (i->asked == NO_ANSWER)
 		fmt(b, sizeof b, "Server: %s", i->why);
-	else
-		return;
-	put(y, 2, C - 1, DK_WARN, CUT, b);
+	if (*b)
+		put(y++, 2, C - 1, DK_WARN, CUT, b);
+	for (int k = x = 0; k < PLACES && y < R - 1; k++) {
+		if (!i->data_size[k] || !data_place(sel, k, at, sizeof at))
+			continue;
+		put(y, 2, 13, DK_DIM, 0, "Keeps");
+		x = put(y, x ? x : 13, C - 1, DK_TEXT, CUT, x ? ", " : "");
+		x = put(y, x ? x : 13, C - 1, DK_TEXT, CUT, tilde(at));
+		fmt(b, sizeof b, " %s", in_units(i->data_size[k]));
+		x = put(y, x, C - 1, DK_DIM, CUT, b);
+	}
 }
 
 static int hint(int x, const char *key, const char *what)
@@ -2601,6 +2694,7 @@ static void run(void)
 		exit(1);
 	}
 	tui_enter();
+	measuring = 1;
 	scan_all(1);
 	if ((no = missing_tool()))
 		say(1, "%s is not installed: %s", no, TOOLS);
@@ -2715,6 +2809,7 @@ static void json_program(int p, int check, const char *text, int todo)
 	json_pair("updated", i->date, ",\n      ");
 	json_pair("newest", i->newer ? i->next : i->asked == ASKED ? i->version : "", ",\n      ");
 	json_pair("newest_updated", i->newer ? i->next_date : i->asked == ASKED ? i->date : "", ",\n      ");
+	printf("\"source_size\": %lld,\n      ", (long long)i->source_size);
 	printf("\"built\": %s,\n      \"installed\": ", yes(i->built));
 	if (i->installed) {
 		fmt(at, sizeof at, "%s/bin/%s", prefix, progs[p].name);
@@ -2722,10 +2817,18 @@ static void json_program(int p, int check, const char *text, int todo)
 		json_pair("path", at, ", ");
 		json_pair("version", i->inst_version, ", ");
 		json_pair("date", i->inst_date, ", ");
-		printf("\"same_as_built\": %s }", yes(i->same));
+		printf("\"size\": %lld, \"same_as_built\": %s }", (long long)i->inst_size, yes(i->same));
 	} else {
 		printf("null");
 	}
+	printf(",\n      \"keeps\": [");
+	for (int k = 0, n = 0; k < PLACES; k++)
+		if (i->data_size[k] && data_place(p, k, at, sizeof at)) {
+			printf("%s{ ", n++ ? ", " : "");
+			json_pair("path", at, ", ");
+			printf("\"size\": %lld }", (long long)i->data_size[k]);
+		}
+	printf("]");
 	look_of(progs[p].name, &l);
 	printf(",\n      \"theme\": { ");
 	json_pair("name", l.name, ", ");
@@ -2772,6 +2875,7 @@ static int list(int check, int json)
 	int todo, any = 0, first = 1;
 
 	listing = 1;
+	measuring = json;
 	if (!scan_and_wait(check))
 		return 130;
 	shared_look(&all);
@@ -2893,9 +2997,10 @@ static const char *keep_off(int p)
 	return capture(argv, b, sizeof b, 0, 30) || *b ? "has changes of your own" : NULL;
 }
 
-/* Updates what is here without any questions but the password of sudo. Installs only
- * those that are installed already. Returns 1 if something could not be done. */
-static int update(void)
+/* Updates what is here without any questions but the password of sudo, and installs
+ * those that are installed already. With add set it gets and installs the selected
+ * ones instead. Returns 1 if something could not be done. */
+static int update(int add)
 {
 	char at[PATH_MAX], pre[1100], news[ALL][96];
 	char *allow[] = { "sudo", "true", NULL };
@@ -2913,9 +3018,17 @@ static int update(void)
 	for (int p = 0; p < JOBS; p++) {
 		const struct info *i = &st[p].i;
 		const char *name = progs[p].name;
-		if (i->here != CLONE) {
+		if (add && !st[p].marked)
+			continue;
+		if (i->here != CLONE && !add) {
 			if (i->installed)
 				printf("%-9s installed, but its source is not here\n", name);
+			continue;
+		}
+		if (i->here == OTHER) {
+			place(p, at, sizeof at);
+			printf("%-9s not installed: %s is not a git clone\n", name, tilde(at));
+			bad = 1;
 			continue;
 		}
 		if (i->asked == NO_ANSWER) {
@@ -2923,13 +3036,13 @@ static int update(void)
 			bad = 1;
 			continue;
 		}
-		if (!i->newer && (!i->installed || i->same)) {
+		if (!i->newer && i->here == CLONE && (i->installed ? i->same : !add)) {
 			printf("%-9s up to date\n", name);
 			continue;
 		}
-		if ((why = keep_off(p))) {
+		if (i->here == CLONE && (why = keep_off(p))) {
 			printf("%-9s left as it is: %s\n", name, why);
-			bad |= i->newer > 0;
+			bad |= add || i->newer > 0;
 			continue;
 		}
 		if (i->missing == TO_BUILD) {
@@ -2940,7 +3053,7 @@ static int update(void)
 		}
 		if (tty)
 			printf("%-9s building…", name);
-		if (quietly(p, i->installed && !root ? INSTALL : GET, NULL)) {
+		if (quietly(p, (add || i->installed) && !root ? INSTALL : GET, NULL)) {
 			printf("%-9s failed\n", name);
 			bad = 1;
 			continue;
@@ -2951,10 +3064,17 @@ static int update(void)
 			    i->newer, i->newer > 1 ? "s" : "");
 		else
 			fmt(news[p], sizeof news[p], "%s", i->version);
-		if (i->installed && root)
+		if (i->here != CLONE) {
+			char date[12];
+			place(p, at, sizeof at);
+			look_at(at, "HEAD", news[p], 24, date, sizeof date);
+		}
+		if (i->missing == TO_RUN)
+			fmt(news[p] + strlen(news[p]), sizeof news[p] - strlen(news[p]), ", needs %s", progs[p].need->tool);
+		if ((add || i->installed) && root)
 			st[p].sudo = 1;
 		else
-			printf("%-9s %s, %s\n", name, news[p], i->installed ? "installed" : "built, not installed");
+			printf("%-9s %s, %s\n", name, news[p], add || i->installed ? "installed" : "built, not installed");
 	}
 	fmt(pre, sizeof pre, "PREFIX=%s", prefix);
 	for (int p = 0; p < JOBS; p++) {
@@ -2979,6 +3099,7 @@ static int update(void)
 static void usage(FILE *f)
 {
 	fputs("Usage: dcinstall [options]\n"
+	      "       dcinstall --install PROGRAM...\n"
 	      "Get, build and install the dc programs.\n\n"
 	      "  -d, --directory DIR   where the sources are, each in a directory of its own\n"
 	      "  -p, --prefix DIR      where to install, /usr/local; programs go to DIR/bin\n"
@@ -2988,6 +3109,8 @@ static void usage(FILE *f)
 	      "  -c, --check           the same, and ask the servers for something newer; ends\n"
 	      "                        with 1 if something needs a look\n"
 	      "  -j, --json            --list or --check as JSON\n"
+	      "  -i, --install         get, build and install the given programs, and end; with 1\n"
+	      "                        if something failed; \"all\" is all of them\n"
 	      "  -u, --update          get and build what has something newer, install it if it\n"
 	      "                        was installed, and end; with 1 if something failed\n"
 	      "      --sync            for work on dckit.h: copy it to the programs\n"
@@ -3001,16 +3124,17 @@ int main(int argc, char **argv)
 	static const struct option longs[] = {
 		{ "directory", 1, 0, 'd' }, { "prefix", 1, 0, 'p' }, { "server", 1, 0, 's' },
 		{ "theme", 1, 0, 't' }, { "list", 0, 0, 'l' }, { "check", 0, 0, 'c' },
-		{ "json", 0, 0, 'j' }, { "update", 0, 0, 'u' }, { "sync", 0, 0, 'y' }, { "no-mouse", 0, 0, 'm' },
+		{ "json", 0, 0, 'j' }, { "update", 0, 0, 'u' }, { "install", 0, 0, 'i' },
+		{ "sync", 0, 0, 'y' }, { "no-mouse", 0, 0, 'm' },
 		{ "help", 0, 0, 'h' }, { "version", 0, 0, 'V' }, { 0, 0, 0, 0 }
 	};
 	struct dk_config shared;
 	const char *given[LEN(sets)] = { 0 }, *theme = NULL, *bad;
 	char v[PATH_MAX];
-	int o, only_list = 0, check = 0, json = 0, sync = 0, renew = 0;
+	int o, only_list = 0, check = 0, json = 0, sync = 0, renew = 0, add = 0;
 
 	setlocale(LC_CTYPE, "");
-	while ((o = getopt_long(argc, argv, "d:p:s:t:lcjuhV", longs, NULL)) != -1)
+	while ((o = getopt_long(argc, argv, "d:p:s:t:lcjuihV", longs, NULL)) != -1)
 		switch (o) {
 		case 'd': given[0] = optarg; break;
 		case 'p': given[1] = optarg; break;
@@ -3019,6 +3143,7 @@ int main(int argc, char **argv)
 		case 'l': only_list = 1; break;
 		case 'c': only_list = check = 1; break;
 		case 'u': renew = 1; break;
+		case 'i': add = 1; break;
 		case 'y': sync = 1; break;
 		case 'j': only_list = json = 1; break;
 		case 'm': mouse = 0; break;
@@ -3026,8 +3151,21 @@ int main(int argc, char **argv)
 		case 'V': puts("dcinstall " VERSION); return 0;
 		default: usage(stderr); return 2;
 		}
-	if (optind < argc || sync + only_list + renew > 1) {
+	if ((optind < argc) != add || sync + only_list + renew + add > 1) {
 		usage(stderr);
+		return 2;
+	}
+	for (; optind < argc; optind++) {
+		int found = 0;
+		for (int p = 0; p < N; p++)
+			if (!strcmp(argv[optind], progs[p].name) || !strcmp(argv[optind], "all"))
+				found = st[p].marked = 1;
+		if (found)
+			continue;
+		fprintf(stderr, "dcinstall: there is no program %s. There are", argv[optind]);
+		for (int p = 0; p < N; p++)
+			fprintf(stderr, " %s", progs[p].name);
+		fprintf(stderr, "\n");
 		return 2;
 	}
 
@@ -3092,8 +3230,8 @@ int main(int argc, char **argv)
 	setup_signals();
 	if (only_list)
 		return list(check, json);
-	if (renew)
-		return update();
+	if (renew || add)
+		return update(add);
 	run();
 	return 0;
 }
