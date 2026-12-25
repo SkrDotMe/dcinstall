@@ -1,7 +1,8 @@
 # dckit
 
 Shared settings, color themes and key conventions for the dc programs. One C
-header, nothing but libc. Only its [tests](#tests) need more.
+header, nothing but libc. Only its [tests](#tests) need more. Here is also
+[dcinst](#dcinst-gets-builds-and-installs), which installs the programs.
 
 **No program needs this repository.** Each has its own copy of `dckit.h`, so it
 builds and runs alone, and the shared settings are optional too.
@@ -119,6 +120,60 @@ It does not know whether an **installed** program was built from the newest code
 ends with 1 if something needs a look, and never asks for a password: a server that
 wants one is shown as `cannot be asked`.
 
+## dcinst gets, builds and installs
+
+```sh
+make
+./dcinst
+```
+
+A list of the programs that are on [GitHub](https://github.com/SkrDotMe), in the
+terminal. Choose the ones you want with `Space`, and press `g` to get and build them
+or `i` to install them as well.
+
+```
+  d Directory   ~/src
+  p Install to  /usr/local  asks for the password of sudo
+  s Get from    https://github.com/SkrDotMe
+
+      PROGRAM   VERSION  UPDATED     NEWEST   INSTALLED  ON          STATE
+ [ ]  dcjson    1.0.0    2026-12-23  1.0.0    1.0.0      2026-12-25  up to date
+      JSON viewer that opens large files at once: tree, search, copy
+ [✓]  dcmon     1.1.0    2026-11-30  1.2.0    1.1.0      2026-12-01  update: 4 commits
+      System monitor: processor, memory, GPU, network and disks
+```
+
+`UPDATED` is the date of the last change in the source you have, and `ON` the day the
+program was installed.
+
+| Key | Action |
+|---|---|
+| `Space`, `a` | select a program, all or none |
+| `u` | select those that have something newer |
+| `g` | get the newest and build it |
+| `i` | the same, and install it |
+| `x` | stop the work |
+| `r` | ask the servers again |
+| `l` | log of what was done |
+| `d`, `p`, `s` | change the directory, the install target or the server |
+
+- **Needs** git, make and a C compiler: `sudo apt install git build-essential` or
+  `sudo dnf install git gcc make`. dcfolio needs also `libssl-dev` or `openssl-devel`.
+- **Directory:** each program is cloned to a directory of its own in it. Clones that
+  are there already are used. At first it is the one that dckit is in, or `~/src`.
+- **Root rights:** do not start dcinst with sudo. Getting and building are done as
+  you. If the target needs root rights, as `/usr/local` does, only `make install` is
+  run with sudo, and sudo asks for the password. With `~/.local` none is needed;
+  `~/.local/bin` must then be in `PATH`.
+- **Your own changes are safe:** a clone only goes forward on `main`. If it is on
+  another branch, or has commits that do not go with the new ones, it is left as it is
+  and the reason is in the log.
+- Settings are in `~/.config/dcinst/config`: `directory`, `prefix`, `server`, `theme`.
+- `./dcinst --list` prints the table without asking the servers. `--help` tells the
+  other options.
+- To remove a program, run `sudo make uninstall` in its directory. dcdocker and dcwar
+  do not have that: remove the file from `/usr/local/bin`.
+
 ## Use in a program
 
 ```c
@@ -135,6 +190,8 @@ wants one is shown as `cannot be asked`.
 `make test` needs a C compiler, make **and the libraries of AddressSanitizer and
 UndefinedBehaviorSanitizer**, which look for memory errors. Without them the linker
 says `cannot find libasan.so`. The programs themselves do not need them.
+git is needed too, and tmux for the keys of dcinst; without tmux they are not tried.
+`make -j4 test` runs the parts side by side.
 
 | System | Install |
 |---|---|
