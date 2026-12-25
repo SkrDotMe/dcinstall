@@ -6,7 +6,7 @@ cd "$(dirname "$0")/.." || exit 1
 bin=$(readlink -f "${1:-build/dcinstall}")
 if [ -z "$2" ]; then
 	pids= bad=0
-	for s in options install careful root settings stop; do
+	for s in options install careful root settings stop remove update self; do
 		sh tests/dcinstall.sh "$bin" $s & pids="$pids $!"
 	done
 	for p in $pids; do wait $p || bad=1; done
@@ -49,6 +49,7 @@ if [ $scene = options ]; then
 "$bin" -p '/a;b' --list > /dev/null 2>&1; [ $? = 2 ] || fail "prefix with ;"
 "$bin" -p /bin --list > /dev/null 2>&1; [ $? = 2 ] || fail "prefix /bin"
 "$bin" -s '--upload-pack=x' --list > /dev/null 2>&1; [ $? = 2 ] || fail "server that is an option"
+"$bin" --update --list > /dev/null 2>&1; [ $? = 2 ] || fail "--update with --list"
 "$bin" -t nonsense --list > /dev/null 2>&1; [ $? = 2 ] || fail "unknown theme"
 "$bin" --list < /dev/null | grep -qE '^(dcrss|dcos|dc96|dcgame) ' && fail "lists what it should not"
 [ "$("$bin" --list | grep -c '^dc')" = 11 ] || fail "number of programs"
@@ -115,6 +116,11 @@ key l; see 'error:'; key Escape
 # Something newer on the server.
 release dcmon 1.1.0
 key r; see 'dcmon +1\.0\.0 .* 1\.1\.0 .* update: 1 commit'
+key Home j j j j j Enter; see 'dcmon 1\.0\.0  1 newer commit on the server, version 1\.1\.0 *$'
+see '^ +[0-9]{4}-[0-9]{2}-[0-9]{2}  1\.1\.0 *$'
+tm capture-pane -p | grep -qE '^ +[0-9-]{10}  1\.0\.0' && fail "shows a commit that is here already"
+key Escape Up Enter; see 'the latest changes'; see '  1\.0\.0 *$'; key Enter
+key Home Enter; see 'source of dcamp is not here yet'
 key u i; see 'dcmon +1\.1\.0 .* 1\.1\.0 .* up to date'
 end
 is dcmon "1.1.0 1.1.0 installed"
@@ -219,6 +225,91 @@ key q; see 'Press q again'; key x; see 'Stopped'; spin && fail "still turns"; se
 key g; see 'dcedit .* building'; key q; end
 sleep 0.3
 pgrep -f 'sleep 77' > /dev/null && fail "left a process behind"
+;;
+remove)
+# dctop can uninstall itself and has a manual; dcmon does not know how.
+printf 'dctop:\n\tcp /bin/true dctop\ninstall: dctop\n\tinstall -D dctop $(PREFIX)/bin/dctop\n\tinstall -Dm644 Makefile $(PREFIX)/share/man/man1/dctop.1\nuninstall:\n\t@rm -f $(PREFIX)/bin/dctop $(PREFIX)/share/man/man1/dctop.1\n' > "$T/work/dctop/Makefile"
+git -C "$T/work/dctop" commit -qam manual && git -C "$T/work/dctop" push -q origin main 2> /dev/null
+start -d "$T/src" -p "$T/usr" -s "$T/server"
+see 'dctop .* not here'; key Home j j j j Space j Space End k Space i
+see 'dctop .* up to date'; see 'dcmon .* up to date'; see 'dcjson .* up to date'
+[ -e "$T/usr/share/man/man1/dctop.1" ] || fail "no manual to remove"
+key Home DC; see 'Not in .*/usr/bin'
+key End k DC; see 'Remove from .*/usr/bin\?'; see 'source and your settings stay'; key Enter   # No goes first
+see 'Nothing was removed'; [ -x "$T/usr/bin/dctop" ] || fail "removed though the answer was no"
+key Home j j j j j Space End k Space D; see 'dcmon, dctop'; key y
+see 'dctop .* built, not installed'; see 'dcmon .* built, not installed'
+[ "$(cd "$T/usr" && find . -type f)" = ./bin/dcjson ] || fail "wrong files removed: $(cd "$T/usr" && find . -type f)"
+[ -d "$T/src/dcmon/.git" ] || fail "removed the source"
+# The source is gone, but the program can still be removed.
+rm -rf "$T/src/dcjson"
+key r; see 'dcjson .* installed, no source'; key Home j j j j DC; see 'Remove from'; key Up Enter
+see 'dcjson is removed'; [ -e "$T/usr/bin/dcjson" ] && fail "not removed without a source"
+end
+[ -e "$T/sudo.log" ] && fail "sudo where it was not needed"
+if [ "$(id -u)" != 0 ]; then
+	mkdir -p "$T/root/bin" && cp /bin/true "$T/root/bin/dcmon" && cp /bin/true "$T/root/bin/dcjson"
+	chmod u-w "$T/root/bin" "$T/root"
+	sed -i "s,chmod u+w \"$T/root\",chmod u+w $T/root $T/root/bin," "$T/bin/sudo"
+	start -d "$T/src" -p "$T/root" -s "$T/server"
+	see 'dcmon .* other build'; key Home j j j j j DC; see 'sudo asks for the password'; key y
+	see '1 removed from'; see 'dcmon .* built, not installed'
+	end
+	[ "$(ls "$T/root/bin")" = dcjson ] || fail "wrong files removed with sudo"
+	grep -q "^rm -f -- $T/root/bin/dcmon$" "$T/sudo.log" || fail "removed in another way with sudo"
+fi
+;;
+update)
+up() { PATH="$T/bin:$PATH" "$bin" --update -d "$T/src" -p "${1:-$T/usr}" -s "$T/server" > "$T/out" 2>&1; rc=$?; }
+said() { grep -qE -- "$1" "$T/out" || { fail "--update did not say: $1"; cat "$T/out"; }; }
+up; [ "$rc" = 0 ] || fail "--update with nothing here"
+[ -e "$T/src" ] && fail "--update gets what is not here"
+for p in dcjson dcmon dctop dcfolio; do git clone -q "$T/server/$p.git" "$T/src/$p"; done
+make -s -C "$T/src/dcmon" install PREFIX="$T/usr"
+make -s -C "$T/src/dcjson" install PREFIX="$T/usr"
+for p in dcjson dcmon dctop dcfolio; do release $p 1.1.0; done
+echo '/* mine */' >> "$T/src/dcjson/dcjson.c"
+# A compiler that has no OpenSSL.
+printf '#!/bin/sh\ncase "$*" in *openssl*) exit 1;; esac\nexec %s "$@"\n' "$(command -v cc)" > "$T/bin/cc"; chmod +x "$T/bin/cc"
+up; [ "$rc" = 1 ] || fail "--update ended with $rc"
+said '^dcmon +1\.0\.0 to 1\.1\.0, 1 commit, installed$'
+said '^dctop +1\.0\.0 to 1\.1\.0, 1 commit, built, not installed$'
+said '^dcjson +left as it is: has changes of your own$'
+said '^dcfolio +needs OpenSSL files: .*(libssl-dev|openssl-devel)'
+grep -q '\$ ' "$T/out" && fail "--update shows the log though it went well"
+[ "$("$T/usr/bin/dcmon")" = "dcmon 1.1.0" ] || fail "--update did not install"
+[ -e "$T/usr/bin/dctop" ] && fail "--update installed what was not installed"
+start -d "$T/src" -p "$T/usr" -s "$T/server"
+see 'dcfolio .* update'; key j j j i; see 'dcfolio needs OpenSSL files: '; see 'Missing +OpenSSL files'
+end
+git -C "$T/src/dcjson" checkout -q .; rm "$T/bin/cc"; up
+[ "$rc" = 0 ] || { fail "--update ended with $rc"; cat "$T/out"; }
+said '^dcmon +up to date$'
+echo 'syntax error' >> "$T/work/dctop/dctop.c"
+git -C "$T/work/dctop" commit -qam broken && git -C "$T/work/dctop" push -q origin main 2> /dev/null
+up; [ "$rc" = 1 ] || fail "--update of a broken one ended with $rc"
+said 'error:'; said '^dctop +failed$'
+if [ "$(id -u)" != 0 ]; then
+	mkdir -p "$T/root/bin" && cp "$T/usr/bin/dcmon" "$T/root/bin" && chmod u-w "$T/root"
+	release dcmon 1.2.0; touch "$T/refuse"
+	up "$T/root"; said '^dcmon +built, but not installed: no root rights'
+	rm "$T/refuse"; up "$T/root"; said '^dcmon +1\.2\.0, installed$'
+	[ "$("$T/root/bin/dcmon")" = "dcmon 1.2.0" ] || fail "--update with sudo did not install"
+fi
+;;
+self)
+release dcinstall 9.0.0
+git clone -q "$T/server/dcinstall.git" "$T/src/dcinstall"
+start -d "$T/src" -p "$T/usr" -s "$T/server"
+see 'dctop .* not here'; sleep 0.5
+tm capture-pane -p | grep -q 'press U' && fail "tells of an update that is not there"
+key U; see 'Nothing newer is known of dcinstall'
+release dcinstall 9.1.0
+key r; see 'dcinstall  has an update itself: press U'
+key U; see 'is updated: start it again'
+end
+[ "$("$T/src/dcinstall/dcinstall")" = "dcinstall 9.1.0" ] || fail "was not built"
+[ -e "$T/usr/bin/dcinstall" ] && fail "installed though it was not before"
 ;;
 esac
 exit $bad
