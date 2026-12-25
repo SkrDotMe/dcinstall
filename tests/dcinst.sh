@@ -97,10 +97,10 @@ install)
 # Get, build and install two programs at the same time.
 start -d "$T/src" -p "$T/usr" -s "$T/server"
 see 'dcjson .* not here'
-key j j j j Space Space g          # dcjson and dcmon
+key j j j j Space j Space g          # dcjson and dcmon
 see 'dcmon .* built, not installed'
 see 'dcjson .* built, not installed'
-key k i                            # only dcmon
+key i                              # only dcmon: Space does not move the bar
 see 'dcmon +1\.0\.0 .* 1\.0\.0 .* up to date'
 see "Source +$T/src/dcmon *\$"; see "Installed +$T/usr/bin/dcmon *\$"
 [ -x "$T/usr/bin/dcmon" ] || fail "not installed"
@@ -132,10 +132,10 @@ start -d "$T/src" -p "$T/usr" -s "$T/server"
 see 'dctop .* not a git clone'
 see 'dcfolio +1\.0\.0'
 see 'dcjson .* update'
-key Home j j j j Space Space End k i
+key Home j j j j Space j Space End k i
 sleep 1
 key g; see 'dctop .* failed'
-key Home j j j j Space Space g
+key Home j j j j Space j Space g
 see 'dcjson .* failed'; see 'dcmon .* failed'
 end
 [ "$(git -C "$T/src/dcjson" symbolic-ref --short HEAD)" = work ] || fail "changed the branch"
@@ -168,7 +168,7 @@ if [ "$(id -u)" != 0 ]; then
 	# To the home directory instead: ~/bin gets the program only.
 	rm "$T/sudo.log"; mkdir "$HOME/bin"
 	start -d "$T/src" -p "$T/root" -s "$T/server"
-	see 'dcmon .* not here'; key Home j j j j Space Space i
+	see 'dcmon .* not here'; key Home j j j j Space j Space i
 	see 'dcjson, dcmon'; see 'To ~/bin instead.*not in PATH'; key h
 	see 'Install to +~/bin *$'; see 'dcmon .* up to date'; see 'dcjson .* up to date'
 	end
