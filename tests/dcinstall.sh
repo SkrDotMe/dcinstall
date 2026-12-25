@@ -164,7 +164,7 @@ if [ "$(id -u)" != 0 ]; then
 	touch "$T/refuse"
 	start -d "$T/src" -p "$T/root" -s "$T/server"
 	see 'needs root rights'; see 'dctop .* not here'
-	key End k i; see 'Install to .*/root/bin\?'; see '^ *dctop *$'
+	key End k i; see '│ +Install to .*/root/bin\? +│'; see '│ +dctop +│'; see '┌─+┐'; see '└─+┘'
 	[ -e "$T/sudo.log" ] && fail "sudo before the question"
 	tm capture-pane -p | grep -q 'instead' && fail "offers a directory that is not there"
 	key n; see '1 built, not installed'; see 'dctop .* built, not installed'
@@ -206,7 +206,7 @@ key t t t Enter; see 'Theme .* saved'
 grep -q "^directory = $T/new$" "$C" || fail "directory not saved"
 grep -q "^prefix = $T/u2$" "$C" || fail "prefix not saved"
 grep -q '^theme = ' "$C" || fail "theme not saved"
-key '?'; see 'select those that'; key Escape
+key '?'; see '│ +u +select those that.* │'; see '└─+┘'; key Escape
 rm -rf "$T/server/dcmon.git"
 key Home j j j j j g; see 'dcmon .* failed'
 tm resize-window -x 60 -y 14; see 'PROGRAM'
