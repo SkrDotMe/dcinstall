@@ -27,7 +27,7 @@
 #define DCKIT_IMPLEMENTATION
 #include "dckit.h"
 
-#define VERSION "0.3.0"
+#define VERSION "0.4.0"
 #define SERVER "https://github.com/SkrDotMe"
 #define LEN(a) ((int)(sizeof(a) / sizeof *(a)))
 
@@ -337,38 +337,82 @@ static void look_installed(int p, char *at, struct info *i)
 	i->same = same_files(bin, made);
 }
 
-/* Does the copy of dckit.h differ from that in dckit? Git on Windows may have
- * changed the line ends. */
-static int other_kit(int p, const char *at)
+/* Are two files the same but for the line ends? Git on Windows may have changed
+ * those. Returns -1 if one cannot be read. */
+static int same_text(const char *a, const char *b)
+{
+	FILE *f = fopen(a, "re"), *g = fopen(b, "re");
+	int x = 0, y = 0, ok = f && g;
+
+	while (ok && x == y && x != EOF) {
+		while ((x = getc(f)) == '\r')
+			;
+		while ((y = getc(g)) == '\r')
+			;
+	}
+	ok = ok && !ferror(f) && !ferror(g) ? x == y : -1;
+	if (f)
+		fclose(f);
+	if (g)
+		fclose(g);
+	return ok;
+}
+
+/* The copy of dckit.h that a program has; returns 0 if it has none. */
+static int kit_of(int p, char *out, size_t size)
 {
 	static const char *const place_of[] = { "", "/src" };
-	char a[PATH_MAX + 32], b[PATH_MAX + 32];
-	int differs = 0;
+	char at[PATH_MAX];
 
-	if (!strcmp(progs[p].name, "dckit"))
-		return 0;
+	place(p, at, sizeof at);
+	for (int i = 0; strcmp(progs[p].name, "dckit") && i < LEN(place_of); i++)
+		if (fmt(out, size, "%s%s/dckit.h", at, place_of[i]) && !access(out, F_OK))
+			return 1;
+	return 0;
+}
+
+static int other_kit(int p)
+{
+	char a[PATH_MAX], b[PATH_MAX];
 	fmt(a, sizeof a, "%s/dckit/dckit.h", dir);
-	for (int i = 0; i < LEN(place_of); i++) {
-		FILE *f, *g;
-		int x, y;
-		fmt(b, sizeof b, "%s%s/dckit.h", at, place_of[i]);
-		f = fopen(a, "re");
-		g = fopen(b, "re");
-		while (f && g) {
-			while ((x = getc(f)) == '\r')
-				;
-			while ((y = getc(g)) == '\r')
-				;
-			differs |= x != y;
-			if (x != y || x == EOF)
-				break;
-		}
-		if (f)
-			fclose(f);
-		if (g)
-			fclose(g);
+	return kit_of(p, b, sizeof b) && !same_text(a, b);
+}
+
+/* Copies dckit.h from dckit to the programs. Returns what dcinst ends with. */
+static int sync_kits(void)
+{
+	char from[PATH_MAX], to[PATH_MAX], *text;
+	size_t len;
+	int bad = 0;
+
+	fmt(from, sizeof from, "%s/dckit/dckit.h", dir);
+	text = dk_read(from, &len, NULL);
+	if (!text || !len) {
+		fprintf(stderr, "dcinst: %s: %s\n", from, text ? "empty" : strerror(errno));
+		free(text);
+		return 1;
 	}
-	return differs;
+	for (int p = 0; p < ALL; p++) {
+		FILE *f;
+		int failed;
+		if (!kit_of(p, to, sizeof to))
+			continue;
+		if (same_text(from, to) == 1) {
+			printf("same     %s\n", to);
+			continue;
+		}
+		f = fopen(to, "we");
+		failed = !f || fwrite(text, 1, len, f) != len;
+		if (f && fclose(f))
+			failed = 1;
+		if (failed)
+			fprintf(stderr, "dcinst: %s: %s\n", to, strerror(errno));
+		else
+			printf("updated  %s\n", to);
+		bad |= failed;
+	}
+	free(text);
+	return bad;
 }
 
 /* Every server of a program. The newest that is found is the newest. */
@@ -453,7 +497,7 @@ static void scan(int p, int ask, int fd)
 	look_at(at, "HEAD", i.version, sizeof i.version, i.date, sizeof i.date);
 	i.built = !capture(fresh, b, sizeof b, 0, 20);
 	if (listing) {
-		i.kit = other_kit(p, at);
+		i.kit = other_kit(p);
 		scan_servers(at, ask, &i);
 		goto send;
 	}
@@ -2510,6 +2554,7 @@ static void usage(FILE *f)
 	      "  -c, --check           the same, and ask the servers for something newer; ends\n"
 	      "                        with 1 if something needs a look\n"
 	      "  -j, --json            --list or --check as JSON\n"
+	      "      --sync            for work on dckit: copy its dckit.h to the programs\n"
 	      "      --no-mouse        leave the mouse to the terminal\n"
 	      "  -h, --help\n"
 	      "  -V, --version\n", f);
@@ -2520,13 +2565,13 @@ int main(int argc, char **argv)
 	static const struct option longs[] = {
 		{ "directory", 1, 0, 'd' }, { "prefix", 1, 0, 'p' }, { "server", 1, 0, 's' },
 		{ "theme", 1, 0, 't' }, { "list", 0, 0, 'l' }, { "check", 0, 0, 'c' },
-		{ "json", 0, 0, 'j' }, { "no-mouse", 0, 0, 'm' },
+		{ "json", 0, 0, 'j' }, { "sync", 0, 0, 'y' }, { "no-mouse", 0, 0, 'm' },
 		{ "help", 0, 0, 'h' }, { "version", 0, 0, 'V' }, { 0, 0, 0, 0 }
 	};
 	struct dk_config shared;
 	const char *given[LEN(sets)] = { 0 }, *theme = NULL, *bad;
 	char v[PATH_MAX];
-	int o, only_list = 0, check = 0, json = 0;
+	int o, only_list = 0, check = 0, json = 0, sync = 0;
 
 	setlocale(LC_CTYPE, "");
 	while ((o = getopt_long(argc, argv, "d:p:s:t:lcjhV", longs, NULL)) != -1)
@@ -2537,13 +2582,14 @@ int main(int argc, char **argv)
 		case 't': theme = optarg; break;
 		case 'l': only_list = 1; break;
 		case 'c': only_list = check = 1; break;
+		case 'y': sync = 1; break;
 		case 'j': only_list = json = 1; break;
 		case 'm': mouse = 0; break;
 		case 'h': usage(stdout); return 0;
 		case 'V': puts("dcinst " VERSION); return 0;
 		default: usage(stderr); return 2;
 		}
-	if (optind < argc) {
+	if (optind < argc || (sync && only_list)) {
 		usage(stderr);
 		return 2;
 	}
@@ -2566,6 +2612,8 @@ int main(int argc, char **argv)
 			return 2;
 		}
 	}
+	if (sync)
+		return sync_kits();
 	use_theme(shared.theme);
 	if (dk_get(own, "theme", v, sizeof v) && dk_theme_find(v) >= 0)
 		use_theme(dk_theme_find(v));

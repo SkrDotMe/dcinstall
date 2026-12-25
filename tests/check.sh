@@ -95,5 +95,22 @@ assert all(s["answered"] is None for x in b["programs"] for s in x["servers"])
 X
 fi
 
+# --sync copies dckit.h, and touches nothing else.
+sed 's/$/\r/' dckit.h > "$T/work/dcmon/dckit.h"
+mkdir "$T/work/dcedit/src" && mv "$T/work/dcedit/dckit.h" "$T/work/dcedit/src" && echo old > "$T/work/dcedit/src/dckit.h"
+rm "$T/work/dctop/dckit.h"
+cp "$T/work/dcmon/dckit.h" "$T/crlf"
+"$bin" --sync -d "$T/work" > "$T/sync" || fail "--sync failed"
+grep -q "^updated  $T/work/dcjson/dckit.h$" "$T/sync" || fail "--sync: dcjson"
+grep -q "^updated  $T/work/dcedit/src/dckit.h$" "$T/sync" || fail "--sync: dcedit"
+grep -q "^same     $T/work/dcmon/dckit.h$" "$T/sync" || fail "--sync: other line ends"
+grep -q "^same     $T/work/dctick/dckit.h$" "$T/sync" || fail "--sync: dcfolio in dctick"
+[ "$(grep -c ^updated "$T/sync")" = 2 ] || fail "--sync updated too much"
+cmp -s dckit.h "$T/work/dcjson/dckit.h" && cmp -s dckit.h "$T/work/dcedit/src/dckit.h" || fail "--sync: wrong copy"
+cmp -s "$T/crlf" "$T/work/dcmon/dckit.h" || fail "--sync changed line ends"
+[ -e "$T/work/dctop/dckit.h" ] && fail "--sync made a file"
+"$bin" --sync -d "$T/none" > /dev/null 2>&1 && fail "--sync without dckit"
+"$bin" --sync --list > /dev/null 2>&1; [ $? = 2 ] || fail "--sync --list"
+
 [ $bad = 0 ] && echo "check: all passed" || cat "$T/out"
 exit $bad
