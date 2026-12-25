@@ -133,7 +133,7 @@ or `i` to install them as well.
 
 ```
   d Directory   ~/src
-  p Install to  /usr/local  asks for the password of sudo
+  p Install to  /usr/local/bin  needs root rights
   s Get from    https://github.com/SkrDotMe
 
       PROGRAM   VERSION  UPDATED     NEWEST   INSTALLED  ON          STATE
@@ -162,13 +162,21 @@ program was installed.
 - **Directory:** each program is cloned to a directory of its own in it. Clones that
   are there already are used. At first it is the one that dckit is in, or `~/src`.
 - **Root rights:** do not start dcinst with sudo. Getting and building are done as
-  you. If the target needs root rights, as `/usr/local` does, only `make install` is
-  run with sudo, and sudo asks for the password. With `~/.local` none is needed;
-  `~/.local/bin` must then be in `PATH`.
+  you. If the target needs root rights, as `/usr/local` does, dcinst asks first:
+
+  | Answer | |
+  |---|---|
+  | `y` | only `make install` is run with sudo, and sudo asks for the password |
+  | `h` | install to `~/.local/bin` or `~/bin` instead, from now on; offered if you have one of them |
+  | `n`, `Esc` | leave the programs built but not installed |
+
+  `~/bin` gets only the programs, without their manual pages. The directory must be in
+  `PATH`; the question tells if it is not. `p` changes the target back.
 - **Your own changes are safe:** a clone only goes forward on `main`. If it is on
   another branch, or has commits that do not go with the new ones, it is left as it is
   and the reason is in the log.
-- Settings are in `~/.config/dcinst/config`: `directory`, `prefix`, `server`, `theme`.
+- Settings are in `~/.config/dcinst/config`: `directory`, `prefix` (the install
+  target without `/bin`), `server`, `theme`.
 - `./dcinst --list` prints the table without asking the servers. `--help` tells the
   other options.
 - To remove a program, run `sudo make uninstall` in its directory. dcdocker and dcwar
