@@ -23,6 +23,11 @@ or `i` to install them as well.
 `UPDATED` is the date of the last change in the source you have, and `ON` the day the
 program was installed.
 
+Below the list are the source, the installed program and what the program keeps, with
+their sizes. The source has also what was built and the history of git. `Keeps` tells
+of the program's own directories in `~/.local/share`, `~/.cache`, `~/.local/state` and
+`~/.config`; a vault of dcnotes in another place is not counted.
+
 | Key | Action |
 |---|---|
 | `Space`, `a` | select a program, all or none |
@@ -78,11 +83,20 @@ While it works, the log is below the list:
   its server, the top line tells, and `U` gets and builds it. It is installed too if it
   was. Then start it again.
 
-### Updating without the screen
+### Without the screen
 
 ```sh
-./dcinstall --update
+./dcinstall --install dcmon dcedit   # get, build and install these; "all" is all of them
+./dcinstall --update                 # update those that are here
 ```
+
+A new computer is ready with one command, here without root rights:
+
+```sh
+./dcinstall --prefix ~/.local --install all
+```
+
+`--update` tells what it did:
 
 ```
 dcedit    up to date
@@ -91,14 +105,14 @@ dcjson    left as it is: has changes of your own
 dctop     1.0.0, 3 commits, built, not installed
 ```
 
-- It gets and builds what has something newer, and installs those that were installed.
-  New programs are not added. dcinstall itself is updated as well.
+- `--update` gets and builds what has something newer, and installs those that were
+  installed. New programs are not added. dcinstall itself is updated as well.
 - Nothing is asked but the password of sudo, and that only if something is to be
   installed to a place that needs root rights. For another computer: `ssh -t HOST
   dcinstall --update`.
 - A program that is not on `main`, or has changes or commits of your own, is left alone.
 - The log of a program is shown only if it fails. It ends with 1 if something could not
-  be updated.
+  be done.
 
 ### Versions and themes
 

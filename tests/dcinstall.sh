@@ -6,7 +6,7 @@ cd "$(dirname "$0")/.." || exit 1
 bin=$(readlink -f "${1:-build/dcinstall}")
 if [ -z "$2" ]; then
 	pids= bad=0
-	for s in options install careful root settings stop remove update self; do
+	for s in options install careful root settings stop remove update self names; do
 		sh tests/dcinstall.sh "$bin" $s & pids="$pids $!"
 	done
 	for p in $pids; do wait $p || bad=1; done
@@ -50,6 +50,9 @@ if [ $scene = options ]; then
 "$bin" -p /bin --list > /dev/null 2>&1; [ $? = 2 ] || fail "prefix /bin"
 "$bin" -s '--upload-pack=x' --list > /dev/null 2>&1; [ $? = 2 ] || fail "server that is an option"
 "$bin" --update --list > /dev/null 2>&1; [ $? = 2 ] || fail "--update with --list"
+"$bin" --install > /dev/null 2>&1; [ $? = 2 ] || fail "--install without a program"
+"$bin" --install dcmon nonsense 2>&1 | grep -q 'no program nonsense. There are dcamp' || fail "--install of an unknown program"
+"$bin" dcmon > /dev/null 2>&1; [ $? = 2 ] || fail "a program without --install"
 "$bin" -t nonsense --list > /dev/null 2>&1; [ $? = 2 ] || fail "unknown theme"
 "$bin" --list < /dev/null | grep -qE '^(dcrss|dcos|dc96|dcgame) ' && fail "lists what it should not"
 [ "$("$bin" --list | grep -c '^dc')" = 11 ] || fail "number of programs"
@@ -107,7 +110,7 @@ see 'dcmon .* built, not installed'
 see 'dcjson .* built, not installed'
 key i                              # only dcmon: Space does not move the bar
 see 'dcmon +1\.0\.0 .* 1\.0\.0 .* up to date'
-see "Source +$T/src/dcmon *\$"; see "Installed +$T/usr/bin/dcmon *\$"
+see "Source +$T/src/dcmon "; see "Installed +$T/usr/bin/dcmon "
 [ -x "$T/usr/bin/dcmon" ] || fail "not installed"
 [ -e "$T/usr/bin/dcjson" ] && fail "installed too much"
 key End i                          # dcwar cannot be built
@@ -296,6 +299,36 @@ if [ "$(id -u)" != 0 ]; then
 	rm "$T/refuse"; up "$T/root"; said '^dcmon +1\.2\.0, installed$'
 	[ "$("$T/root/bin/dcmon")" = "dcmon 1.2.0" ] || fail "--update with sudo did not install"
 fi
+;;
+names)
+put_in() { PATH="$T/bin:$PATH" "$bin" -d "$T/src" -p "$P" -s "$T/server" --install "$@" > "$T/out" 2>&1; rc=$?; }
+said() { grep -qE -- "$1" "$T/out" || { fail "--install did not say: $1"; cat "$T/out"; }; }
+P=$T/usr
+put_in dcmon dcjson; [ "$rc" = 0 ] || { fail "--install ended with $rc"; cat "$T/out"; }
+said '^dcmon +1\.0\.0, installed$'; said '^dcjson +1\.0\.0, installed$'
+[ "$(ls "$T/usr/bin" "$T/src" | tr '\n' ' ')" = "$T/src: dcjson dcmon  $T/usr/bin: dcjson dcmon " ] || fail "--install: wrong programs"
+release dcmon 1.1.0; release dcjson 1.1.0
+put_in dcmon dcwar; [ "$rc" = 1 ] || fail "--install with a broken one ended with $rc"
+said '^dcmon +1\.0\.0 to 1\.1\.0, 1 commit, installed$'; said '^dcwar +failed$'
+grep -q '^dcjson' "$T/out" && fail "--install touched another program"
+put_in dcmon; said '^dcmon +up to date$'
+mkdir -p "$T/src/dctop" && echo x > "$T/src/dctop/file"
+put_in dctop; [ "$rc" = 1 ] || fail "--install over a directory ended with $rc"; said 'is not a git clone'
+rm -r "$T/src/dctop"
+if [ "$(id -u)" != 0 ]; then
+	mkdir "$T/root" && chmod u-w "$T/root"; P=$T/root
+	put_in dctop; [ "$rc" = 0 ] || fail "--install with sudo ended with $rc"; said '^dctop +1\.0\.0, installed$'
+	[ -x "$T/root/bin/dctop" ] || fail "--install with sudo did not install"
+fi
+# What it takes: the source, the program and what it keeps.
+mkdir -p "$HOME/.cache/dcmon/a" "$HOME/.config/dcmon"
+head -c 2500000 /dev/zero > "$HOME/.cache/dcmon/a/b"; printf 'theme = nord\n' > "$HOME/.config/dcmon/config"
+ln -s "$T/usr" "$HOME/.cache/dcmon/link"
+start -d "$T/src" -p "$T/usr" -s "$T/server"
+key Home j j j j j; see 'Keeps +~/.cache/dcmon 2\.5 MB, ~/.config/dcmon 13 B *$'
+see "Source +$T/src/dcmon  [0-9]+ kB *\$"; see "Installed +$T/usr/bin/dcmon  [0-9]+ kB *\$"
+end
+"$bin" --json -d "$T/src" -p "$T/usr" | grep -q "\"keeps\": \[{ \"path\": \"$HOME/.cache/dcmon\", \"size\": 2500000 }, " || fail "sizes in JSON"
 ;;
 self)
 release dcinstall 9.0.0
