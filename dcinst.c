@@ -1818,7 +1818,6 @@ static void on_key(int k)
 		break;
 	case ' ':
 		st[sel].marked ^= 1;
-		sel = imin(sel + 1, N - 1);
 		break;
 	case 'a':
 		for (int p = 0; p < N; p++)
