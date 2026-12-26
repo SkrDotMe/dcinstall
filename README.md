@@ -243,3 +243,7 @@ To run the tests without them, and without the search for memory errors:
 ```sh
 make test CFLAGS="-O1 -g"
 ```
+
+## License
+
+MIT, see [LICENSE](LICENSE).
