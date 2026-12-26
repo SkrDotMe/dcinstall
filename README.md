@@ -52,9 +52,9 @@ While it works, the log is below the list:
 ![Three programs being updated: one is built, two wait, and the log shows the commands](screenshots/build.png)
 
 - **Needs** git, make and a C compiler: `sudo apt install git build-essential` or
-  `sudo dnf install git gcc make`. dcfolio needs also `libssl-dev` or `openssl-devel`,
-  and dcwar runs with curl. If something is missing, dcinstall tells the command that
-  installs it before it builds anything.
+  `sudo dnf install git gcc make`. dcfolio and dcrss need also `libssl-dev` or
+  `openssl-devel`, and dcwar runs with curl. If something is missing, dcinstall tells
+  the command that installs it before it builds anything.
 - **Directory:** each program is cloned to a directory of its own in it. Clones that
   are there already are used. At first it is the one that dcinstall is in, or `~/src`.
 - **Root rights:** do not start dcinstall with sudo. Getting and building are done as
@@ -143,8 +143,8 @@ Need a look: dcrss
   nothing is shared; `unknown` means that there is no such theme. dcsaver has its own
   in `--palette` of the variable `DCSAVER_OPTS`. In dcinstall itself the details of a
   program tell also the file.
-- dcinstall, dcos and dcrss are in these lists if they are here, but not on its
-  screen, because they are not on GitHub.
+- dcinstall is in these lists if it is here, but not on its own screen: it updates
+  itself with `U`.
 
 dcinstall runs on Linux and in WSL. A server at `localhost` of Windows may not answer from
 WSL, and is then shown as `cannot be asked`.

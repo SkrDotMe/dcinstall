@@ -43,7 +43,8 @@ is dcmon "not built"
 grep -q '^dcmon  *1\.2\.3 ' "$T/out" || fail "no version"
 grep -q '^dcinstall  *[0-9]*\.' "$T/out" || fail "no version of dcinstall"
 is dcwar "not here"
-grep -q '^dcos ' "$T/out" && fail "lists dcos though it is not here"
+is dcos "not here"
+is dcrss "not here"
 grep -q '^Need a look: none$' "$T/out" || fail "something needs a look"
 
 newer dcmon
@@ -70,7 +71,7 @@ is dcamp "no server"
 is dcfolio "second: 1 newer there"
 grep -q '^dcwar .*origin: cannot be asked' "$T/out" || fail "dcwar: no server was not noticed"
 grep -q '^dcnotes .*cannot be read: no commits' "$T/out" || fail "dcnotes: empty repository"
-grep -q '^Need a look: dcamp dcfolio dcjson dcmon dcnotes dcwar dcrss$' "$T/out" ||
+grep -q '^Need a look: dcamp dcfolio dcjson dcmon dcnotes dcrss dcwar$' "$T/out" ||
 	fail "$(tail -n 1 "$T/out")"
 [ "$before" = "$(git -C "$T/work/dcmon" rev-parse HEAD)" ] || fail "changed a branch"
 [ -z "$(git -C "$T/work/dcmon" status --porcelain)" ] || fail "changed files"
@@ -89,7 +90,7 @@ assert p["dcmon"]["version"] == "1.2.3" and p["dcmon"]["installed"] is None
 assert p["dcwar"]["servers"][0]["answered"] is False and p["dcwar"]["servers"][0]["error"]
 assert p["dcjson"]["dckit_differs"] and not p["dcmon"]["dckit_differs"]
 assert p["dcedit"]["branch"] == "work" and not p["dcedit"]["needs_a_look"]
-assert p["dcrss"]["servers"][0]["only_here"] == 1 and "dcos" not in p
+assert p["dcrss"]["servers"][0]["only_here"] == 1 and p["dcos"]["version"] is None
 assert len(p["dcfolio"]["servers"]) == 2
 assert all(s["answered"] is None for x in b["programs"] for s in x["servers"])
 X

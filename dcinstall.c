@@ -29,7 +29,7 @@
 #define DCKIT_IMPLEMENTATION
 #include "dckit.h"
 
-#define VERSION "0.7.1"
+#define VERSION "0.7.2"
 #define SERVER "https://github.com/SkrDotMe"
 #define LEN(a) ((int)(sizeof(a) / sizeof *(a)))
 
@@ -49,19 +49,18 @@ static const struct program {
 	{ "dcjson", "JSON viewer that opens large files at once: tree, search, copy", NULL, NULL },
 	{ "dcmon", "System monitor: processor, memory, GPU, network and disks", NULL, NULL },
 	{ "dcnotes", "Markdown notes with links and tags, also for Obsidian vaults", NULL, NULL },
+	{ "dcos", "The other dc programs in one window, with your files beside them", NULL, NULL },
 	{ "dcprobe", "Network traffic: which program talks with whom, in plain words",
 	  "Needs root rights when it watches the network", NULL },
+	{ "dcrss", "RSS and Atom reader that loads full articles from the web", NULL, &openssl },
 	{ "dcsaver", "Screensaver: host name, text or a clock in animated themes", NULL, NULL },
 	{ "dctop", "Processes by program on a timeline that can be rewound", NULL, NULL },
 	{ "dcwar", "Statistics on Russia's war of aggression against Ukraine", NULL, &curl },
-	/* These are not on GitHub, so they are not offered on the screen. The
-	 * list tells about them if they are here. */
+	/* Not offered on the screen, as it updates itself. */
 	{ "dcinstall", "This program, and the themes that the dc programs share", NULL, NULL },
-	{ "dcos", "The other dc programs in one window, with your files beside them", NULL, NULL },
-	{ "dcrss", "RSS and Atom reader that loads full articles from the web", NULL, NULL },
 };
 #define ALL LEN(progs)
-#define N (ALL - 3)
+#define N (ALL - 1)
 #define SELF N       /* dcinstall itself: not in the list, but it can be updated */
 #define JOBS (N + 1)
 #define MAX_FAR 4
