@@ -29,7 +29,7 @@
 #define DCKIT_IMPLEMENTATION
 #include "dckit.h"
 
-#define VERSION "0.7.3"
+#define VERSION "0.8.0"
 #define SERVER "https://github.com/SkrDotMe"
 #define LEN(a) ((int)(sizeof(a) / sizeof *(a)))
 
@@ -1309,7 +1309,8 @@ static void default_dir(void)
 /* ------------------------------------------------------------------- view */
 
 enum { M_LIST, M_EDIT, M_THEME, M_LOG, M_HELP, M_ASK, M_CHANGES };
-static int mode, sel, top, log_top, editing, theme_was;
+static int mode, sel, top, log_top, editing;
+static int theme_pick = DK_SHARED, pick_was; /* a theme, or the shared one */
 static int list_y, list_h, row_h = 1;
 static int asked_for, choice, choice_y; /* the question: about INSTALL or REMOVE */
 static int renewed; /* there is a newer dcinstall than the one that runs */
@@ -1451,7 +1452,8 @@ static void look_of(const char *program, struct look *l)
 	if (!strcmp(program, "dcprobe") && home) /* whatever XDG_CONFIG_HOME is */
 		fmt(l->file, sizeof l->file, "%s/.config/dcprobe/config", home);
 	if (!strcmp(program, "dcamp")) {
-		/* It remembers the last theme, and uses that if none is shared. */
+		/* It has what was chosen in its state. Older versions have the last
+		 * theme there, and use that if none is shared. */
 		l->set = LAST;
 		fmt(l->file, sizeof l->file, "%s%s/dcamp/state", state && *state == '/' ? state :
 		    home ? home : "", state && *state == '/' ? "" : "/.local/state");
@@ -1462,15 +1464,19 @@ static void look_of(const char *program, struct look *l)
 	} else if (!access(l->file, F_OK) && access(l->file, R_OK)) {
 		l->set = UNREAD;
 		return;
+	} else if (l->set == LAST && dk_get(l->file, "own_theme", l->name, sizeof l->name)) {
+		l->set = OWN; /* chosen; versions before 1.6 did not tell that */
 	} else {
 		dk_get(l->file, "theme", l->name, sizeof l->name);
 	}
+	if (!strcasecmp(l->name, "shared"))
+		*l->name = 0;
 	/* Older versions of dcedit wrote "dark" unasked. */
 	if (!strcmp(program, "dcedit") && !strcmp(l->name, "dark"))
 		*l->name = 0;
 	if (*l->name && !(l->set == LAST && all.set && !all.unknown)) {
 		l->unknown = !(!strcmp(program, "dcedit") && !strcmp(l->name, "blue")) &&
-		             !(l->set == LAST && in_dcamp(l->name, sizeof l->name)) &&
+		             !(!strcmp(program, "dcamp") && in_dcamp(l->name, sizeof l->name)) &&
 		             !real_name(l->name, sizeof l->name);
 		return;
 	}
@@ -1739,10 +1745,14 @@ static void draw_footer(void)
 	fill(y, 0, C, COL(DK_PANEL));
 	if (mode == M_THEME) {
 		x = put(y, x, C, DK_ACCENT, BOLD, "Theme ");
-		x = put(y, x, C, DK_BRIGHT, BOLD, T->name);
-		fmt(b, sizeof b, "  %d/%d   ↑↓ next  Enter keep  Esc cancel", theme_no + 1,
-		    dk_theme_count());
-		put(y, x, C, DK_TEXT, 0, b);
+		x = put(y, x, C, DK_BRIGHT, BOLD, dk_choice_name(theme_pick, b, sizeof b));
+		fmt(b, sizeof b, "  %d/%d   ", theme_pick + 2, dk_theme_count() + 1);
+		x = put(y, x, C, DK_TEXT, 0, b);
+		x = hint(x, "↑↓", "next");
+		x = hint(x, "Enter", theme_pick < 0 ? "keep" : "only here");
+		if (theme_pick >= 0)
+			x = hint(x, "s", "for all");
+		hint(x, "Esc", "cancel");
 	} else if (*notice) {
 		put(y, x, C - 1, notice_bad ? DK_BAD : DK_GOOD, BOLD | CUT, notice);
 	} else if (mode == M_EDIT) {
@@ -2280,9 +2290,10 @@ static void read_job(void)
 	start_scan(p, 0);
 }
 
-static void use_theme(int i)
+static void use_theme(int pick)
 {
-	theme_no = i < 0 || i >= dk_theme_count() ? 0 : i;
+	theme_pick = pick;
+	theme_no = dk_choice_theme(pick);
 	T = dk_theme_get(theme_no);
 }
 
@@ -2432,17 +2443,20 @@ static void on_key(int k)
 		return;
 	}
 	if (mode == M_THEME) {
-		int n = dk_theme_count();
 		if (k == K_DOWN || k == 'j' || k == 't') {
-			use_theme((theme_no + 1) % n);
+			use_theme(dk_choice_next(theme_pick, 1));
 		} else if (k == K_UP || k == 'k' || k == 'T') {
-			use_theme((theme_no + n - 1) % n);
-		} else if (k == '\r') {
-			int bad = dk_save_theme(own, T->name, how, sizeof how);
-			say(bad != 0, "Theme %s, %s", T->name, how);
+			use_theme(dk_choice_next(theme_pick, -1));
+		} else if (k == '\r' || k == 's') {
+			char name[80];
+			int now = dk_choice_save(own, theme_pick, k == 's', how, sizeof how);
+			if (now != DK_NO_THEME)
+				use_theme(now);
+			say(now == DK_NO_THEME, "Theme %s, %s",
+			    dk_choice_name(theme_pick, name, sizeof name), how);
 			mode = M_LIST;
 		} else if (k == K_ESC || k == 'q') {
-			use_theme(theme_was);
+			use_theme(pick_was);
 			mode = M_LIST;
 		}
 		return;
@@ -2529,7 +2543,8 @@ static void on_key(int k)
 		break;
 	case 't':
 		mode = M_THEME;
-		theme_was = theme_no;
+		pick_was = theme_pick;
+		use_theme(theme_pick); /* the shared one may have changed */
 		break;
 	case '?': mode = M_HELP; break;
 	default:
@@ -3142,7 +3157,7 @@ static void usage(FILE *f)
 	      "  -d, --directory DIR   where the sources are, each in a directory of its own\n"
 	      "  -p, --prefix DIR      where to install, /usr/local; programs go to DIR/bin\n"
 	      "  -s, --server URL      where to get them, " SERVER "\n"
-	      "  -t, --theme NAME      color theme\n"
+	      "  -t, --theme NAME      color theme, or shared: that of all dc programs\n"
 	      "  -l, --list            print the versions and themes of the programs, and end\n"
 	      "  -c, --check           the same, and ask the servers for something newer; ends\n"
 	      "                        with 1 if something needs a look\n"
@@ -3237,15 +3252,13 @@ int main(int argc, char **argv)
 	}
 	if (sync)
 		return sync_kits();
-	use_theme(shared.theme);
-	if (dk_get(own, "theme", v, sizeof v) && dk_theme_find(v) >= 0)
-		use_theme(dk_theme_find(v));
-	if (theme && dk_theme_find(theme) < 0) {
+	use_theme(dk_choice_own(own));
+	if (theme && dk_choice_find(theme) == DK_NO_THEME) {
 		fprintf(stderr, "dcinstall: there is no theme %s\n", theme);
 		return 2;
 	}
 	if (theme)
-		use_theme(dk_theme_find(theme));
+		use_theme(dk_choice_find(theme));
 	bits = shared.color >= 0 ? shared.color : dk_color_bits();
 	paint = shared.background != 0;
 	mouse = mouse && shared.mouse != 0;

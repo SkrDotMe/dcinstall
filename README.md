@@ -151,17 +151,29 @@ WSL, and is then shown as `cannot be asked`.
 
 ## Shared settings
 
+The dc programs can have one theme in common. The first choice behind `t` is
+`shared`, which follows it, and it is what a program does if nothing else has been
+chosen:
+
+| In the choice of themes | |
+|---|---|
+| `shared` and `Enter` | follow the shared theme |
+| a theme and `Enter` | only for this program |
+| a theme and `s` | the shared theme, for all that follow it |
+
+The others follow at their next start. If there is no shared theme, `shared` is the
+default of each program. The choice is `Ctrl-S` instead of `s` in dcnotes, where
+letters search the list. dcsaver has no menu; `--palette shared` is its default.
+
+`s` writes the theme to `~/.config/dc/config`. The file can have other settings too:
+
 ```sh
 mkdir -p ~/.config/dc && cp config.example ~/.config/dc/config
 ```
 
-From then on the programs have the same theme, and `t` in one of them changes it
-for all. The others follow at their next start. Without the file every program
-keeps to its own settings and saves its theme in its own file.
-
 What goes first: the command line, the program's own configuration, the shared
-settings, the default of the program. To give one program a theme of its own,
-write `theme = NAME` in its own file; `t` then changes only that.
+settings, the default of the program. `theme = shared` in the own configuration is
+the same as no theme there.
 
 [`dcinstall --list`](#versions-and-themes) tells which program has which theme.
 
@@ -204,7 +216,7 @@ and must not be that of a built-in theme.
 | `q`, `Ctrl-C` | quit |
 | `Esc` | one step back |
 | `/` | search or filter |
-| `t` | choose a theme: arrows, `j` `k` or `t` `T` show the next one, `Enter` keeps it, `Esc` cancels |
+| `t` | choose a theme: arrows, `j` `k` or `t` `T` show the next one, `Enter` keeps it for this program, `s` for all, `Esc` cancels |
 | arrows, `j` `k`, `PgUp` `PgDn`, `Home` `End` | move |
 | `Space` | pause, where something is live |
 | `r` | refresh, where there is something to refresh |

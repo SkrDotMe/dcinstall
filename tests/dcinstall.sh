@@ -202,7 +202,13 @@ settings)
 start -s "$T/server"
 see 'dcinstall'; key d C-u; key "$T/new" Enter; see 'Directory: '
 key p C-u; key 'x;y' Enter; see 'must begin'; key C-u; key "$T/u2/bin/" Enter; see 'Install to: .*/u2/bin *$'
-key t t t Enter; see 'Theme .* saved'
+key t; see 'Theme shared \(default\)  1/'
+key t t s; see 'Theme shared \(midnight\), saved for all'
+grep -q '^theme = midnight$' "$HOME/.config/dc/config" || fail "the shared theme is not saved"
+grep -q '^theme = ' "$C" && fail "a theme of its own though it is shared"
+key t; echo 'theme = ember' > "$HOME/.config/dc/config"; key Escape t; see 'Theme shared \(ember\)'
+key T Enter; see 'Theme .*, saved for this program'
+grep -q '^theme = ember$' "$HOME/.config/dc/config" || fail "Enter changed the shared theme"
 grep -q "^directory = $T/new$" "$C" || fail "directory not saved"
 grep -q "^prefix = $T/u2$" "$C" || fail "prefix not saved"
 grep -q '^theme = ' "$C" || fail "theme not saved"
