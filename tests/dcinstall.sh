@@ -54,8 +54,8 @@ if [ $scene = options ]; then
 "$bin" --install dcmon nonsense 2>&1 | grep -q 'no program nonsense. There are dcamp' || fail "--install of an unknown program"
 "$bin" dcmon > /dev/null 2>&1; [ $? = 2 ] || fail "a program without --install"
 "$bin" -t nonsense --list > /dev/null 2>&1; [ $? = 2 ] || fail "unknown theme"
-"$bin" --list < /dev/null | grep -qE '^(dcrss|dcos|dc96|dcgame) ' && fail "lists what it should not"
-[ "$("$bin" --list | grep -c '^dc')" = 11 ] || fail "number of programs"
+"$bin" --list < /dev/null | grep -qE '^(dc96|dcgame) ' && fail "lists what it should not"
+[ "$("$bin" --list | grep -c '^dc')" = 13 ] || fail "number of programs"
 # The settings of dcinst, as it was before.
 mkdir -p "$HOME/.config/dcinst" && echo 'prefix = /opt/old' > "$HOME/.config/dcinst/config"
 "$bin" --json | grep -q '"prefix": "/opt/old"' || fail "old settings are not used"
@@ -169,11 +169,11 @@ if [ "$(id -u)" != 0 ]; then
 	tm capture-pane -p | grep -q 'instead' && fail "offers a directory that is not there"
 	key n; see '1 built, not installed'; see 'dctop .* built, not installed'
 	[ -e "$T/sudo.log" ] && fail "sudo though the answer was no"
-	key i; see 'Install to'; key Enter; see 'sudo did not give'
+	key i; see '│ +Install to '; key Enter; see 'sudo did not give'
 	see 'dctop .* failed'
 	[ -e "$T/root/bin/dctop" ] && fail "installed without rights"
 	rm "$T/refuse"
-	key i; see 'Install to'; key y; see '1 installed to'; see 'dctop .* up to date'
+	key i; see '│ +Install to '; key y; see '1 installed to'; see 'dctop .* up to date'
 	end
 	grep -q "^make -C $T/src/dctop install PREFIX=$T/root$" "$T/sudo.log" || fail "sudo was not used as it should"
 	[ "$(find "$T/root/bin" -type f | wc -l)" = 1 ] || fail "installed too much with sudo"
