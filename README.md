@@ -165,6 +165,10 @@ The others follow at their next start. If there is no shared theme, `shared` is 
 default of each program. The choice is `Ctrl-S` instead of `s` in dcnotes, where
 letters search the list. dcsaver has no menu; `--palette shared` is its default.
 
+`default` is the original look of each program. `shared (default)` means that nothing
+else is shared at the moment. To have the original looks again after sharing another
+theme, choose `default` in one of the programs and press `s`.
+
 `s` writes the theme to `~/.config/dc/config`. The file can have other settings too:
 
 ```sh
