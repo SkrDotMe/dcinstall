@@ -223,8 +223,10 @@ see 'dcedit .* not here'; key j j g; see 'dcedit .* building'
 spin() { tm capture-pane -p | grep -oE ' Log (⠋|⠙|⠹|⠸|⠼|⠴|⠦|⠧|⠇|⠏) '; }
 for i in 1 2 3 4; do spin; sleep 0.13; done | sort -u > "$T/spin"
 [ "$(wc -l < "$T/spin")" -ge 2 ] || fail "nothing turns beside Log"
+for i in 1 2 3 4; do tm capture-pane -p | grep -oE 'dcedit .* building (⠋|⠙|⠹|⠸|⠼|⠴|⠦|⠧|⠇|⠏)'; sleep 0.13; done | sort -u > "$T/spin"
+[ "$(wc -l < "$T/spin")" -ge 2 ] || fail "nothing turns beside building"
 key l; see '^ dcinstall  log (⠋|⠙|⠹|⠸|⠼|⠴|⠦|⠧|⠇|⠏)'; key Escape
-key q; see 'Press q again'; key x; see 'Stopped'; spin && fail "still turns"; see 'dcedit .* not built'
+key q; see 'Press q again'; key x; see 'Stopped'; spin && fail "still turns"; see 'dcedit .* not built *$'
 key g; see 'dcedit .* building'; key q; end
 sleep 0.3
 pgrep -f 'sleep 77' > /dev/null && fail "left a process behind"

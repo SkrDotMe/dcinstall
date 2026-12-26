@@ -29,7 +29,7 @@
 #define DCKIT_IMPLEMENTATION
 #include "dckit.h"
 
-#define VERSION "0.7.2"
+#define VERSION "0.7.3"
 #define SERVER "https://github.com/SkrDotMe"
 #define LEN(a) ((int)(sizeof(a) / sizeof *(a)))
 
@@ -1546,6 +1546,34 @@ static void draw_settings(void)
 	}
 }
 
+/* Turns while a job is running; wait_events() wakes up for it. */
+#define SPIN_MS 100
+static void draw_spinner(int y, int x, int attr)
+{
+	static const uint32_t dots[] = { 0x280b, 0x2819, 0x2839, 0x2838, 0x283c,
+		0x2834, 0x2826, 0x2827, 0x2807, 0x280f };
+	int64_t k = now_ms() / SPIN_MS;
+	if (job)
+		set(y, x, unicode ? dots[k % LEN(dots)] : (uint32_t)"|/-\\"[k % 4],
+		    COL(DK_ACCENT2), KEEP, attr | BOLD);
+}
+
+/* What is being done: a light goes over the word, and the spinner is in the place of
+ * its last character, the three dots. */
+static void draw_doing(int y, int x, int end, int attr, const char *s)
+{
+	int n = (int)strcspn(s, "…"), lit = (int)(now_ms() / SPIN_MS % (n + 4));
+
+	put(y, x, end, DK_ACCENT, attr | CUT, s);
+	end = imin(end, C);
+	if (lit < n && x + lit < end - 1)
+		set(y, x + lit, (unsigned char)s[lit], COL(DK_BRIGHT), KEEP, attr | BOLD);
+	if (x + n + 1 >= end) /* a narrow window has only the light */
+		return;
+	set(y, x + n, ' ', COL(DK_ACCENT), KEEP, attr);
+	draw_spinner(y, x + n + 1, attr);
+}
+
 static void draw_list(void)
 {
 	char b[160];
@@ -1574,7 +1602,10 @@ static void draw_list(void)
 			cell_text(p, c, &role, b, sizeof b);
 			if (on && (role == DK_DIM || role == DK_FAINT || role == DK_TEXT || !c))
 				role = DK_SEL_FG;
-			put(y, x, x + cols[c].w - 1, role, attr | CUT | (c ? 0 : BOLD), b);
+			if (c == LEN(cols) - 1 && st[p].job == RUNNING)
+				draw_doing(y, x, x + cols[c].w - 1, attr, b);
+			else
+				put(y, x, x + cols[c].w - 1, role, attr | CUT | (c ? 0 : BOLD), b);
 			x += cols[c].w;
 		}
 		if (row_h > 1)
@@ -1591,18 +1622,6 @@ static int log_role(const char *s)
 	return *s == '$' ? DK_ACCENT : *s == '=' ? DK_BRIGHT :
 	       strstr(s, "error:") || strstr(s, "fatal:") || strstr(s, "***") ? DK_BAD :
 	       strstr(s, "warning:") ? DK_WARN : DK_TEXT;
-}
-
-/* Turns while a job is running; wait_events() wakes up for it. */
-#define SPIN_MS 100
-static void draw_spinner(int y, int x)
-{
-	static const uint32_t dots[] = { 0x280b, 0x2819, 0x2839, 0x2838, 0x283c,
-		0x2834, 0x2826, 0x2827, 0x2807, 0x280f };
-	int64_t k = now_ms() / SPIN_MS;
-	if (job)
-		set(y, x, unicode ? dots[k % LEN(dots)] : (uint32_t)"|/-\\"[k % 4],
-		    COL(DK_ACCENT2), KEEP, BOLD);
 }
 
 static const char *in_units(int64_t n)
@@ -1639,7 +1658,7 @@ static void draw_below(int y, int h)
 		set(y, x, 0x2500, COL(DK_LINE), KEEP, 0);
 	if (busy()) {
 		put(y, 2, C, DK_ACCENT, 0, job ? " Log   " : " Log ");
-		draw_spinner(y, 7);
+		draw_spinner(y, 7, 0);
 		for (int k = 0; k < h - 1 && k < log_n; k++) {
 			const char *l = log_line(log_n - imin(h - 1, log_n) + k);
 			put(y + 1 + k, 2, C - 1, log_role(l), CUT, l);
@@ -1971,7 +1990,7 @@ static void render(void)
 		put(0, below, C, DK_DIM, 0, "get, build and install the dc programs");
 	}
 	if (mode == M_LOG)
-		draw_spinner(0, 16);
+		draw_spinner(0, 16, 0);
 	for (int p = 0; p < N; p++)
 		asking += st[p].scan != 0;
 	if (asking && C > 70) {
