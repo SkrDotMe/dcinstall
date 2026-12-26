@@ -29,6 +29,12 @@ is dcamp gruvbox -
 is dcsaver gruvbox -
 says "of their own: none"
 
+put "$HOME/.local/state/dcamp/state" 'own_theme=nord\n'
+is dcamp nord own
+put "$HOME/.local/state/dcamp/state" 'own_theme=shared\n'
+is dcamp gruvbox -
+put "$HOME/.local/state/dcamp/state" 'theme=nord\nvolume=70\n'
+
 put $C/dcmon/config '--theme = "Tokyo Night"\r\n'
 is dcmon tokyo-night own
 put $C/dcjson/config 'theme = nord\nthemes = x\ntheme=DRACULA\n'
@@ -41,6 +47,8 @@ put $C/dcedit/config 'theme = blue\n'
 is dcedit blue own
 put $C/dcedit/config 'theme = dark\n'
 is dcedit gruvbox -
+put $C/dcrss/config 'theme = shared\n'
+is dcrss gruvbox -
 put $C/dcwar/config 'theme = nosuch\n'
 is dcwar nosuch unknown
 put $C/dc/themes/mine.theme 'text = #ffffff\n'

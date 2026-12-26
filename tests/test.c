@@ -114,19 +114,71 @@ static void test_set(void)
 	CHECK(!dk_set(in("empty"), "theme", "nord") && !strcmp(get("empty"), "theme = nord\n"));
 }
 
+/* "shared" in the menu of themes. */
+static void test_choice(void)
+{
+	char msg[128], own[PATH_MAX], v[64];
+	struct dk_config c;
+	int nord, n;
+
+	setenv("XDG_CONFIG_HOME", in("choice"), 1);
+	snprintf(own, sizeof own, "%s/choice/prog/config", dir);
+	dk_load(&c);
+	nord = dk_theme_find("nord");
+	n = dk_theme_count();
+	CHECK(dk_choice_find("Shared") == DK_SHARED && dk_choice_find("nord") == nord);
+	CHECK(dk_choice_find("nonsense") == DK_NO_THEME);
+	CHECK(dk_choice_next(DK_SHARED, 1) == 0 && dk_choice_next(0, -1) == DK_SHARED);
+	CHECK(dk_choice_next(n - 1, 1) == DK_SHARED && dk_choice_next(DK_SHARED, -1) == n - 1);
+
+	/* nothing is said anywhere, and nothing is made by asking or by "shared" */
+	CHECK(dk_choice_own(own) == DK_SHARED && dk_choice_theme(DK_SHARED) == 0);
+	CHECK(!strcmp(dk_choice_name(DK_SHARED, v, sizeof v), "shared (default)"));
+	CHECK(dk_choice_save(own, DK_SHARED, 1, msg, sizeof msg) == DK_SHARED);
+	CHECK(access(in("choice"), F_OK));
+
+	/* for this program only */
+	CHECK(dk_choice_save(own, nord, 0, msg, sizeof msg) == nord && strstr(msg, "this program"));
+	CHECK(dk_choice_own(own) == nord && access(in("choice/dc/config"), F_OK));
+	CHECK(!strcmp(dk_choice_name(nord, v, sizeof v), "nord"));
+
+	/* for all: this program follows it, and its other settings stay */
+	put("choice/prog/config", "a = 1\ntheme = nord # why\n# theme = x\n--theme=mono\r\nb = 2");
+	CHECK(dk_choice_save(own, dk_theme_find("ember"), 1, msg, sizeof msg) == DK_SHARED);
+	CHECK(strstr(msg, "all dc") && !strcmp(get("choice/prog/config"), "a = 1\n# theme = x\nb = 2"));
+	CHECK(!strcmp(get("choice/dc/config"), "theme = ember\n"));
+	CHECK(!strcmp(dk_choice_name(DK_SHARED, v, sizeof v), "shared (ember)"));
+
+	/* a program that keeps its own choice by itself */
+	CHECK(dk_choice_save(NULL, nord, 0, msg, sizeof msg) == nord);
+	CHECK(dk_choice_save(NULL, dk_theme_find("mono"), 1, msg, sizeof msg) == DK_SHARED);
+	CHECK(!strcmp(get("choice/dc/config"), "theme = mono\n"));
+	CHECK(!strcmp(get("choice/prog/config"), "a = 1\n# theme = x\nb = 2"));
+	put("choice/dc/config", "theme = ember\n");
+
+	/* back to it from a theme of its own; the last line may lack its end */
+	put("choice/prog/config", "a = 1\ntheme = nord");
+	CHECK(dk_choice_save(own, DK_SHARED, 0, msg, sizeof msg) == DK_SHARED);
+	CHECK(!strcmp(get("choice/prog/config"), "a = 1\n") && !strcmp(get("choice/dc/config"), "theme = ember\n"));
+	put("choice/prog/config", "theme = shared\n");
+	CHECK(dk_choice_own(own) == DK_SHARED);
+	put("choice/dc/config", "theme = nonsense\n");
+	CHECK(dk_choice_theme(DK_SHARED) == 0);
+
+	/* a theme cannot be called shared */
+	CHECK(!mkdir(in("choice/dc/themes"), 0755));
+	put("choice/dc/themes/shared.theme", "text = 101010\n");
+	dk_load(&c);
+	CHECK(dk_theme_count() == n);
+	CHECK(dk_choice_save("", nord, 0, msg, sizeof msg) == DK_NO_THEME);
+}
+
 static void test_config(void)
 {
 	struct dk_config c;
-	char msg[128], own[PATH_MAX];
-
 	setenv("XDG_CONFIG_HOME", dir, 1);
 	dk_load(&c);
 	CHECK(!c.found && c.theme == -1 && c.color == -1 && c.mouse == -1);
-	/* without shared settings the choice stays in the program's own file */
-	snprintf(own, sizeof own, "%s/prog/config", dir);
-	CHECK(!dk_save_theme(own, "nord", msg, sizeof msg) && !strcmp(msg, "saved"));
-	CHECK(!strcmp(get("prog/config"), "theme = nord\n") && access(in("dc"), F_OK));
-
 	CHECK(!mkdir(in("dc"), 0755) && !mkdir(in("dc/themes"), 0755));
 	put("dc/config", "theme = Dracula\nbackground = terminal\ncolor = 256\n"
 	    "mouse = no\nascii = on\nfrom_the_future = 7\n");
@@ -141,12 +193,6 @@ static void test_config(void)
 	CHECK(t->kind == DK_LIGHT && t->c[DK_BG] == 0xffffff && t->c[DK_TEXT] == 0x101010);
 	CHECK(t->c[DK_GOOD] == dk_builtin[1].c[DK_GOOD]);
 
-	/* the program has a theme of its own: only that changes */
-	CHECK(!dk_save_theme(own, "mono", msg, sizeof msg) && !strcmp(msg, "saved"));
-	CHECK(!strcmp(get("prog/config"), "theme = mono\n"));
-	put("prog/config", "speed = 3\n");
-	CHECK(!dk_save_theme(own, "mine", msg, sizeof msg) && strstr(msg, "all dc"));
-	CHECK(!strcmp(get("prog/config"), "speed = 3\n") && !strncmp(get("dc/config"), "theme = mine\n", 13));
 	put("dc/config", "theme = nonsense\ncolor = pink\nmouse = maybe\n");
 	dk_load(&c);
 	CHECK(c.found && c.theme == -1 && c.color == -1 && c.mouse == -1);
@@ -160,6 +206,7 @@ int main(void)
 		return 1;
 	test_themes();
 	test_set();
+	test_choice();
 	test_config();
 	CHECK(dk_256(0xffffff) == 231 && dk_256(0x5fd7d7) == 80 && dk_256(0x8a8a8a) == 245);
 	CHECK(!strcmp(dk_sgr(b, sizeof b, 0x010203, 1, 24), "48;2;1;2;3"));
