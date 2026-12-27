@@ -173,6 +173,25 @@ static void test_choice(void)
 	CHECK(dk_choice_save("", nord, 0, msg, sizeof msg) == DK_NO_THEME);
 }
 
+static void test_changed(void)
+{
+	struct dk_config c;
+	char msg[200];
+
+	setenv("XDG_CONFIG_HOME", in("changed"), 1);
+	dk_load(&c);
+	CHECK(!dk_changed()); /* there is no file */
+	CHECK(dk_choice_save(NULL, dk_theme_find("nord"), 1, msg, sizeof msg) == DK_SHARED);
+	CHECK(dk_changed() && !dk_changed());
+	CHECK(dk_choice_save(NULL, dk_theme_find("mono"), 1, msg, sizeof msg) == DK_SHARED);
+	CHECK(dk_changed() && !dk_changed());
+	CHECK(dk_choice_theme(DK_SHARED) == dk_theme_find("mono"));
+	CHECK(dk_choice_save(NULL, dk_theme_find("nord"), 1, msg, sizeof msg) == DK_SHARED);
+	dk_load(&c); /* knows it already */
+	CHECK(!dk_changed());
+	CHECK(!unlink(in("changed/dc/config")) && dk_changed() && !dk_changed());
+}
+
 static void test_config(void)
 {
 	struct dk_config c;
@@ -207,6 +226,7 @@ int main(void)
 	test_themes();
 	test_set();
 	test_choice();
+	test_changed();
 	test_config();
 	CHECK(dk_256(0xffffff) == 231 && dk_256(0x5fd7d7) == 80 && dk_256(0x8a8a8a) == 245);
 	CHECK(!strcmp(dk_sgr(b, sizeof b, 0x010203, 1, 24), "48;2;1;2;3"));
