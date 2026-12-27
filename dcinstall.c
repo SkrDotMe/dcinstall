@@ -29,7 +29,7 @@
 #define DCKIT_IMPLEMENTATION
 #include "dckit.h"
 
-#define VERSION "0.8.0"
+#define VERSION "0.9.0"
 #define SERVER "https://github.com/SkrDotMe"
 #define LEN(a) ((int)(sizeof(a) / sizeof *(a)))
 
@@ -2709,6 +2709,7 @@ static void wait_events(int keys)
 	struct pollfd f[ALL + 2];
 	int who[ALL + 2], n = 0;
 	const struct timespec spin = { 0, SPIN_MS * 1000000L };
+	const struct timespec half = { 0, 500000000L }; /* for a new shared theme */
 
 	if (keys) {
 		who[n] = -1;
@@ -2723,7 +2724,8 @@ static void wait_events(int keys)
 			who[n] = p;
 			f[n++] = (struct pollfd){ st[p].fd, POLLIN, 0 };
 		}
-	if (ppoll(f, (nfds_t)n, keys && job ? &spin : NULL, &wait_mask) <= 0)
+	if (ppoll(f, (nfds_t)n, !keys ? NULL : job ? &spin :
+	          theme_pick == DK_SHARED ? &half : NULL, &wait_mask) <= 0)
 		return;
 	/* The keys last: they may stop a scan. */
 	for (int i = n - 1; i >= 0; i--) {
@@ -2753,6 +2755,8 @@ static void run(void)
 		say(1, "%s is not installed: %s", no, TOOLS);
 	while (!quit) {
 		next_job();
+		if (theme_pick == DK_SHARED && mode != M_THEME && dk_changed())
+			use_theme(theme_pick); /* another dc program has saved it */
 		render();
 		wait_events(1);
 		if (suspend) {

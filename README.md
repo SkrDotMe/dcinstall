@@ -161,7 +161,7 @@ chosen:
 | a theme and `Enter` | only for this program |
 | a theme and `s` | the shared theme, for all that follow it |
 
-The others follow at their next start. If there is no shared theme, `shared` is the
+Those that are running change at once, and dcsaver at its next start. If there is no shared theme, `shared` is the
 default of each program. The choice is `Ctrl-S` instead of `s` in dcnotes, where
 letters search the list. dcsaver has no menu; `--palette shared` is its default.
 
