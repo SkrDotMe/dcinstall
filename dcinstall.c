@@ -29,7 +29,7 @@
 #define DCKIT_IMPLEMENTATION
 #include "dckit.h"
 
-#define VERSION "0.10.0"
+#define VERSION "0.10.1"
 #define SERVER "https://github.com/SkrDotMe"
 #define LEN(a) ((int)(sizeof(a) / sizeof *(a)))
 
@@ -3055,6 +3055,21 @@ static const char *keep_off(int p)
 	return capture(argv, b, sizeof b, 0, 30) || *b ? "has changes of your own" : NULL;
 }
 
+/* What sudo is about to be asked for, so that nobody gives a password blindly. */
+static void tell_root(void)
+{
+	const char *sep = " ";
+
+	printf("\nInstalling to %s/bin needs root rights:", tilde(prefix));
+	for (int p = 0; p < JOBS; p++)
+		if (st[p].sudo) {
+			printf("%s%s", sep, progs[p].name);
+			sep = ", ";
+		}
+	printf("\n");
+	fflush(stdout);
+}
+
 /* Updates what is here without any questions but the password of sudo, and installs
  * those that are installed already. With add set it gets and installs the selected
  * ones instead. Returns 1 if something could not be done. */
@@ -3139,8 +3154,10 @@ static int update(int add)
 		if (!st[p].sudo)
 			continue;
 		if (allowed < 0) {
-			fflush(stdout);
-			allowed = in_path("sudo") && !run_plain(allow);
+			if ((allowed = in_path("sudo"))) {
+				tell_root();
+				allowed = !run_plain(allow);
+			}
 		}
 		place(p, at, sizeof at);
 		if (!allowed || quietly(p, 0, put_in)) {

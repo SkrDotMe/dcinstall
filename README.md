@@ -108,8 +108,9 @@ dctop     1.0.0, 3 commits, built, not installed
 - `--update` gets and builds what has something newer, and installs those that were
   installed. New programs are not added. dcinstall itself is updated as well.
 - Nothing is asked but the password of sudo, and that only if something is to be
-  installed to a place that needs root rights. For another computer: `ssh -t HOST
-  dcinstall --update`.
+  installed to a place that needs root rights. The programs are listed right before it:
+  `Installing to /usr/local/bin needs root rights: dcfolio, dctop`. For another
+  computer: `ssh -t HOST dcinstall --update`.
 - A program that is not on `main`, or has changes or commits of your own, is left alone.
 - The log of a program is shown only if it fails. It ends with 1 if something could not
   be done.
