@@ -6,7 +6,7 @@ cd "$(dirname "$0")/.." || exit 1
 bin=$(readlink -f "${1:-build/dcinstall}")
 if [ -z "$2" ]; then
 	pids= bad=0
-	for s in options install careful root settings stop remove update self names; do
+	for s in options install careful root settings stop remove update self names scripts; do
 		sh tests/dcinstall.sh "$bin" $s & pids="$pids $!"
 	done
 	for p in $pids; do wait $p || bad=1; done
@@ -55,7 +55,7 @@ if [ $scene = options ]; then
 "$bin" dcmon > /dev/null 2>&1; [ $? = 2 ] || fail "a program without --install"
 "$bin" -t nonsense --list > /dev/null 2>&1; [ $? = 2 ] || fail "unknown theme"
 "$bin" --list < /dev/null | grep -qE '^(dc96|dcgame) ' && fail "lists what it should not"
-[ "$("$bin" --list | grep -c '^dc')" = 14 ] || fail "number of programs"
+[ "$("$bin" --list | grep -c '^dc')" = 15 ] || fail "number of programs"
 # The settings of dcinst, as it was before.
 mkdir -p "$HOME/.config/dcinst" && echo 'prefix = /opt/old' > "$HOME/.config/dcinst/config"
 "$bin" --json | grep -q '"prefix": "/opt/old"' || fail "old settings are not used"
@@ -114,7 +114,7 @@ see 'dcmon +1\.0\.0 .* 1\.0\.0 .* up to date'
 see "Source +$T/src/dcmon "; see "Installed +$T/usr/bin/dcmon "
 [ -x "$T/usr/bin/dcmon" ] || fail "not installed"
 [ -e "$T/usr/bin/dcjson" ] && fail "installed too much"
-key End i                          # dcwar cannot be built
+key End k i                        # dcwar cannot be built
 see 'dcwar .* failed'
 key l; see 'error:'; key Escape
 # Something newer on the server.
@@ -146,7 +146,7 @@ start -d "$T/src" -p "$T/usr" -s "$T/server"
 see 'dctop .* not a git clone'
 see 'dcfolio +1\.0\.0'
 see 'dcjson .* update'
-key Home j j j j j Space j Space End k i
+key Home j j j j j Space j Space End k k i
 sleep 1
 key g; see 'dctop .* failed'
 key Home j j j j j Space j Space g
@@ -165,7 +165,7 @@ if [ "$(id -u)" != 0 ]; then
 	touch "$T/refuse"
 	start -d "$T/src" -p "$T/root" -s "$T/server"
 	see 'needs root rights'; see 'dctop .* not here'
-	key End k i; see '│ +Install to .*/root/bin\? +│'; see '│ +dctop +│'; see '┌─+┐'; see '└─+┘'
+	key End k k i; see '│ +Install to .*/root/bin\? +│'; see '│ +dctop +│'; see '┌─+┐'; see '└─+┘'
 	[ -e "$T/sudo.log" ] && fail "sudo before the question"
 	tm capture-pane -p | grep -q 'instead' && fail "offers a directory that is not there"
 	key n; see '1 built, not installed'; see 'dctop .* built, not installed'
@@ -243,13 +243,13 @@ remove)
 printf 'dctop:\n\tcp /bin/true dctop\ninstall: dctop\n\tinstall -D dctop $(PREFIX)/bin/dctop\n\tinstall -Dm644 Makefile $(PREFIX)/share/man/man1/dctop.1\nuninstall:\n\t@rm -f $(PREFIX)/bin/dctop $(PREFIX)/share/man/man1/dctop.1\n' > "$T/work/dctop/Makefile"
 git -C "$T/work/dctop" commit -qam manual && git -C "$T/work/dctop" push -q origin main 2> /dev/null
 start -d "$T/src" -p "$T/usr" -s "$T/server"
-see 'dctop .* not here'; key Home j j j j j Space j Space End k Space i
+see 'dctop .* not here'; key Home j j j j j Space j Space End k k Space i
 see 'dctop .* up to date'; see 'dcmon .* up to date'; see 'dcjson .* up to date'
 [ -e "$T/usr/share/man/man1/dctop.1" ] || fail "no manual to remove"
 key Home DC; see 'Not in .*/usr/bin'
-key End k DC; see 'Remove from .*/usr/bin\?'; see 'source and your settings stay'; key Enter   # No goes first
+key End k k DC; see 'Remove from .*/usr/bin\?'; see 'source and your settings stay'; key Enter   # No goes first
 see 'Nothing was removed'; [ -x "$T/usr/bin/dctop" ] || fail "removed though the answer was no"
-key Home j j j j j j Space End k Space D; see 'dcmon, dctop'; key y
+key Home j j j j j j Space End k k Space D; see 'dcmon, dctop'; key y
 see 'dctop .* built, not installed'; see 'dcmon .* built, not installed'
 [ "$(cd "$T/usr" && find . -type f)" = ./bin/dcjson ] || fail "wrong files removed: $(cd "$T/usr" && find . -type f)"
 [ -d "$T/src/dcmon/.git" ] || fail "removed the source"
@@ -354,6 +354,43 @@ key U; see 'is updated: start it again'
 end
 [ "$("$T/src/dcinstall/dcinstall")" = "dcinstall 9.1.0" ] || fail "was not built"
 [ -e "$T/usr/bin/dcinstall" ] && fail "installed though it was not before"
+;;
+scripts)
+# dcsync is in dcinstall: no server and no source is needed.
+start -d "$T/src" -p "$T/usr" -s "$T/none"
+see '^ +SCRIPTS *$'; see 'dcsync +[0-9.]+ .* not installed'
+key End; see 'Begin with: dcsync --setup'; key Enter; see 'GETTING STARTED'; see 'how to use it'
+key End; see 'The data of the programs stays'; key Escape
+key i; see 'dcsync .* up to date'; see "Installed +$T/usr/bin/dcsync "
+end
+cmp -s scripts/dcsync "$T/usr/bin/dcsync" || fail "another script was installed"
+[ -x "$T/usr/bin/dcsync" ] || fail "cannot be run"
+is dcsync "$("$T/usr/bin/dcsync" --version | cut -d' ' -f2) $("$T/usr/bin/dcsync" --version | cut -d' ' -f2) up to date"
+# An older one is updated, a newer one is not.
+sed -i 's/^VERSION=.*/VERSION=0.0.1/' "$T/usr/bin/dcsync"
+start -d "$T/src" -p "$T/usr" -s "$T/none"
+see 'dcsync .* 0\.0\.1 .* update'; key u; see '\[✓\] +dcsync'; end
+up() { PATH="$T/bin:$PATH" "$bin" "$@" -d "$T/src" -p "${P:-$T/usr}" -s "$T/none" > "$T/out" 2>&1; rc=$?; }
+up --update; grep -qE '^dcsync +0\.0\.1 to [0-9.]+, installed$' "$T/out" || { fail "--update of a script"; cat "$T/out"; }
+[ $rc = 0 ] || fail "--update of a script ended with $rc"
+up --update; grep -qE '^dcsync +up to date$' "$T/out" || fail "--update of a script twice"
+sed -i 's/^VERSION=.*/VERSION=99.0.0/' "$T/usr/bin/dcsync"
+up --update; grep -qE '^dcsync +left as it is: a newer one' "$T/out" || fail "--update of a newer script"
+grep -q '^VERSION=99' "$T/usr/bin/dcsync" || fail "a newer script was replaced"
+start -d "$T/src" -p "$T/usr" -s "$T/none"
+see 'newer one installed'; key End DC; see 'Remove from'; key y; see 'dcsync .* not installed'; end
+[ -e "$T/usr/bin/dcsync" ] && fail "the script was not removed"
+up --install dcsync; [ $rc = 0 ] && [ -x "$T/usr/bin/dcsync" ] || { fail "--install of a script"; cat "$T/out"; }
+# A low window: every row can be reached, also with the heading between them.
+H=20 start -d "$T/src" -p "$T/usr" -s "$T/none"
+see 'dcamp'; key End; see '^ +SCRIPTS'; see 'dcsync .* up to date'; key Home; see 'dcamp'; end
+if [ "$(id -u)" != 0 ]; then
+	mkdir "$T/root" && chmod u-w "$T/root"
+	P=$T/root; up --install dcsync; [ $rc = 0 ] && [ -x "$T/root/bin/dcsync" ] || { fail "--install of a script with sudo"; cat "$T/out"; }
+	start -d "$T/src" -p "$T/root" -s "$T/none"
+	see 'dcsync .* up to date'; key End D; see 'Remove from'; key y; see '1 removed'; see 'dcsync .* not installed'
+	key i; see 'Install to'; key y; see '1 installed to'; see 'dcsync .* up to date'; end
+fi
 ;;
 esac
 exit $bad

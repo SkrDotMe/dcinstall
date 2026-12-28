@@ -7,11 +7,12 @@ CHECK    = -O1 -g -fsanitize=address,undefined
 # For the tests: with CFLAGS given they are built with it, otherwise with CHECK.
 TFLAGS   = $(if $(filter file,$(origin CFLAGS)),$(CHECK),$(CFLAGS))
 
-dcinstall: dcinstall.c dckit.h
+# The scripts are put into the program.
+dcinstall: dcinstall.c dckit.h scripts/dcsync
 	$(CC) $(STD) $(WARN) $(CFLAGS) $(LDFLAGS) -o $@ dcinstall.c
 
 # The parts do not depend on each other: make -j4 test
-test: test-kit test-themes test-check test-dcinstall
+test: test-kit test-themes test-check test-dcinstall test-dcsync
 
 test-kit:
 	@mkdir -p build
@@ -32,6 +33,10 @@ test-check: build-dcinstall
 test-dcinstall: build-dcinstall
 	sh tests/dcinstall.sh build/dcinstall
 
+# It uses dcboard, dcnotes and dcrss if they are in PATH.
+test-dcsync:
+	sh tests/dcsync.sh
+
 install: dcinstall
 	install -Dm755 dcinstall $(DESTDIR)$(PREFIX)/bin/dcinstall
 
@@ -41,4 +46,4 @@ uninstall:
 clean:
 	rm -rf build dcinstall
 
-.PHONY: test build-dcinstall test-kit test-themes test-check test-dcinstall install uninstall clean
+.PHONY: test test-dcsync build-dcinstall test-kit test-themes test-check test-dcinstall install uninstall clean
