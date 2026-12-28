@@ -29,7 +29,7 @@
 #define DCKIT_IMPLEMENTATION
 #include "dckit.h"
 
-#define VERSION "0.9.0"
+#define VERSION "0.10.0"
 #define SERVER "https://github.com/SkrDotMe"
 #define LEN(a) ((int)(sizeof(a) / sizeof *(a)))
 
@@ -43,6 +43,7 @@ static const struct program {
 	const struct need *need;
 } progs[] = {
 	{ "dcamp", "Music player: MP3, Opus, Vorbis, FLAC, playlists and visualizers", NULL, NULL },
+	{ "dcboard", "Task board with a clock: columns, estimates, weeks and reports", NULL, NULL },
 	{ "dcdocker", "Docker: containers, images, logs, shells and live statistics", NULL, NULL },
 	{ "dcedit", "Text editor in the style of MS-DOS Edit, with today's keys", NULL, NULL },
 	{ "dcfolio", "Cryptocurrency prices, charts, holdings and price alerts", NULL, &openssl },

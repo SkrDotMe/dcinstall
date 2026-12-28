@@ -55,7 +55,7 @@ if [ $scene = options ]; then
 "$bin" dcmon > /dev/null 2>&1; [ $? = 2 ] || fail "a program without --install"
 "$bin" -t nonsense --list > /dev/null 2>&1; [ $? = 2 ] || fail "unknown theme"
 "$bin" --list < /dev/null | grep -qE '^(dc96|dcgame) ' && fail "lists what it should not"
-[ "$("$bin" --list | grep -c '^dc')" = 13 ] || fail "number of programs"
+[ "$("$bin" --list | grep -c '^dc')" = 14 ] || fail "number of programs"
 # The settings of dcinst, as it was before.
 mkdir -p "$HOME/.config/dcinst" && echo 'prefix = /opt/old' > "$HOME/.config/dcinst/config"
 "$bin" --json | grep -q '"prefix": "/opt/old"' || fail "old settings are not used"
@@ -105,7 +105,7 @@ install)
 # Get, build and install two programs at the same time.
 start -d "$T/src" -p "$T/usr" -s "$T/server"
 see 'dcjson .* not here'
-key j j j j Space j Space g          # dcjson and dcmon
+key j j j j j Space j Space g          # dcjson and dcmon
 see 'dcmon .* built, not installed'
 see 'dcjson .* built, not installed'
 key i                              # only dcmon: Space does not move the bar
@@ -119,7 +119,7 @@ key l; see 'error:'; key Escape
 # Something newer on the server.
 release dcmon 1.1.0
 key r; see 'dcmon +1\.0\.0 .* 1\.1\.0 .* update: 1 commit'
-key Home j j j j j Enter; see 'dcmon 1\.0\.0  1 newer commit on the server, version 1\.1\.0 *$'
+key Home j j j j j j Enter; see 'dcmon 1\.0\.0  1 newer commit on the server, version 1\.1\.0 *$'
 see '^ +[0-9]{4}-[0-9]{2}-[0-9]{2}  1\.1\.0 *$'
 tm capture-pane -p | grep -qE '^ +[0-9-]{10}  1\.0\.0' && fail "shows a commit that is here already"
 key Escape Up Enter; see 'the latest changes'; see '  1\.0\.0 *$'; key Enter
@@ -145,10 +145,10 @@ start -d "$T/src" -p "$T/usr" -s "$T/server"
 see 'dctop .* not a git clone'
 see 'dcfolio +1\.0\.0'
 see 'dcjson .* update'
-key Home j j j j Space j Space End k i
+key Home j j j j j Space j Space End k i
 sleep 1
 key g; see 'dctop .* failed'
-key Home j j j j Space j Space g
+key Home j j j j j Space j Space g
 see 'dcjson .* failed'; see 'dcmon .* failed'
 end
 [ "$(git -C "$T/src/dcjson" symbolic-ref --short HEAD)" = work ] || fail "changed the branch"
@@ -181,7 +181,7 @@ if [ "$(id -u)" != 0 ]; then
 	# To the home directory instead: ~/bin gets the program only.
 	rm "$T/sudo.log"; mkdir "$HOME/bin"
 	start -d "$T/src" -p "$T/root" -s "$T/server"
-	see 'dcmon .* not here'; key Home j j j j Space j Space i
+	see 'dcmon .* not here'; key Home j j j j j Space j Space i
 	see 'dcjson, dcmon'; see 'To ~/bin instead.*not in PATH'; key h
 	see 'Install to +~/bin *$'; see 'dcmon .* up to date'; see 'dcjson .* up to date'
 	end
@@ -189,7 +189,7 @@ if [ "$(id -u)" != 0 ]; then
 	# ~/.local goes first, and has the rest as well.
 	mkdir -p "$HOME/.local/bin"
 	start -d "$T/src" -p "$T/root" -s "$T/server"
-	see 'dcmon .* built, not installed'; key Home j j j j j i
+	see 'dcmon .* built, not installed'; key Home j j j j j j i
 	see 'To ~/.local/bin instead'; key Down Enter; see 'dcmon .* up to date'
 	end
 	[ -x "$HOME/.local/bin/dcmon" ] || fail "not in ~/.local/bin"
@@ -214,7 +214,7 @@ grep -q "^prefix = $T/u2$" "$C" || fail "prefix not saved"
 grep -q '^theme = ' "$C" || fail "theme not saved"
 key '?'; see '│ +u +select those that.* │'; see '└─+┘'; key Escape
 rm -rf "$T/server/dcmon.git"
-key Home j j j j j g; see 'dcmon .* failed'
+key Home j j j j j j g; see 'dcmon .* failed'
 tm resize-window -x 60 -y 14; see 'PROGRAM'
 tm resize-window -x 30 -y 5; sleep 0.3
 tm resize-window -x 200 -y 60; see 'Processes by program'
@@ -225,7 +225,7 @@ release dcedit 1.0.0
 printf 'dcedit:\n\t@echo working; sleep 77\n' > "$T/work/dcedit/Makefile"
 git -C "$T/work/dcedit" commit -qam slow && git -C "$T/work/dcedit" push -q origin main 2> /dev/null
 start -s "$T/server"
-see 'dcedit .* not here'; key j j g; see 'dcedit .* building'
+see 'dcedit .* not here'; key j j j g; see 'dcedit .* building'
 spin() { tm capture-pane -p | grep -oE ' Log (⠋|⠙|⠹|⠸|⠼|⠴|⠦|⠧|⠇|⠏) '; }
 for i in 1 2 3 4; do spin; sleep 0.13; done | sort -u > "$T/spin"
 [ "$(wc -l < "$T/spin")" -ge 2 ] || fail "nothing turns beside Log"
@@ -242,19 +242,19 @@ remove)
 printf 'dctop:\n\tcp /bin/true dctop\ninstall: dctop\n\tinstall -D dctop $(PREFIX)/bin/dctop\n\tinstall -Dm644 Makefile $(PREFIX)/share/man/man1/dctop.1\nuninstall:\n\t@rm -f $(PREFIX)/bin/dctop $(PREFIX)/share/man/man1/dctop.1\n' > "$T/work/dctop/Makefile"
 git -C "$T/work/dctop" commit -qam manual && git -C "$T/work/dctop" push -q origin main 2> /dev/null
 start -d "$T/src" -p "$T/usr" -s "$T/server"
-see 'dctop .* not here'; key Home j j j j Space j Space End k Space i
+see 'dctop .* not here'; key Home j j j j j Space j Space End k Space i
 see 'dctop .* up to date'; see 'dcmon .* up to date'; see 'dcjson .* up to date'
 [ -e "$T/usr/share/man/man1/dctop.1" ] || fail "no manual to remove"
 key Home DC; see 'Not in .*/usr/bin'
 key End k DC; see 'Remove from .*/usr/bin\?'; see 'source and your settings stay'; key Enter   # No goes first
 see 'Nothing was removed'; [ -x "$T/usr/bin/dctop" ] || fail "removed though the answer was no"
-key Home j j j j j Space End k Space D; see 'dcmon, dctop'; key y
+key Home j j j j j j Space End k Space D; see 'dcmon, dctop'; key y
 see 'dctop .* built, not installed'; see 'dcmon .* built, not installed'
 [ "$(cd "$T/usr" && find . -type f)" = ./bin/dcjson ] || fail "wrong files removed: $(cd "$T/usr" && find . -type f)"
 [ -d "$T/src/dcmon/.git" ] || fail "removed the source"
 # The source is gone, but the program can still be removed.
 rm -rf "$T/src/dcjson"
-key r; see 'dcjson .* installed, no source'; key Home j j j j DC; see 'Remove from'; key Up Enter
+key r; see 'dcjson .* installed, no source'; key Home j j j j j DC; see 'Remove from'; key Up Enter
 see 'dcjson is removed'; [ -e "$T/usr/bin/dcjson" ] && fail "not removed without a source"
 end
 [ -e "$T/sudo.log" ] && fail "sudo where it was not needed"
@@ -263,7 +263,7 @@ if [ "$(id -u)" != 0 ]; then
 	chmod u-w "$T/root/bin" "$T/root"
 	sed -i "s,chmod u+w \"$T/root\",chmod u+w $T/root $T/root/bin," "$T/bin/sudo"
 	start -d "$T/src" -p "$T/root" -s "$T/server"
-	see 'dcmon .* other build'; key Home j j j j j DC; see 'sudo asks for the password'; key y
+	see 'dcmon .* other build'; key Home j j j j j j DC; see 'sudo asks for the password'; key y
 	see '1 removed from'; see 'dcmon .* built, not installed'
 	end
 	[ "$(ls "$T/root/bin")" = dcjson ] || fail "wrong files removed with sudo"
@@ -291,7 +291,7 @@ grep -q '\$ ' "$T/out" && fail "--update shows the log though it went well"
 [ "$("$T/usr/bin/dcmon")" = "dcmon 1.1.0" ] || fail "--update did not install"
 [ -e "$T/usr/bin/dctop" ] && fail "--update installed what was not installed"
 start -d "$T/src" -p "$T/usr" -s "$T/server"
-see 'dcfolio .* update'; key j j j i; see 'dcfolio needs OpenSSL files: '; see 'Missing +OpenSSL files'
+see 'dcfolio .* update'; key j j j j i; see 'dcfolio needs OpenSSL files: '; see 'Missing +OpenSSL files'
 end
 git -C "$T/src/dcjson" checkout -q .; rm "$T/bin/cc"; up
 [ "$rc" = 0 ] || { fail "--update ended with $rc"; cat "$T/out"; }
@@ -333,7 +333,7 @@ mkdir -p "$HOME/.cache/dcmon/a" "$HOME/.config/dcmon"
 head -c 2500000 /dev/zero > "$HOME/.cache/dcmon/a/b"; printf 'theme = nord\n' > "$HOME/.config/dcmon/config"
 ln -s "$T/usr" "$HOME/.cache/dcmon/link"
 start -d "$T/src" -p "$T/usr" -s "$T/server"
-key Home j j j j j; see 'Keeps +~/.cache/dcmon 2\.5 MB, ~/.config/dcmon 13 B *$'
+key Home j j j j j j; see 'Keeps +~/.cache/dcmon 2\.5 MB, ~/.config/dcmon 13 B *$'
 see "Source +$T/src/dcmon  [0-9]+ kB *\$"; see "Installed +$T/usr/bin/dcmon  [0-9]+ kB *\$"
 end
 "$bin" --json -d "$T/src" -p "$T/usr" | grep -q "\"keeps\": \[{ \"path\": \"$HOME/.cache/dcmon\", \"size\": 2500000 }, " || fail "sizes in JSON"
