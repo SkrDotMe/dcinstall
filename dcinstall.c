@@ -31,7 +31,7 @@
 #define DCKIT_IMPLEMENTATION
 #include "dckit.h"
 
-#define VERSION "0.11.0"
+#define VERSION "0.12.0"
 #define SERVER "https://github.com/SkrDotMe"
 #define LEN(a) ((int)(sizeof(a) / sizeof *(a)))
 
@@ -47,6 +47,7 @@ static const struct need openssl = { "OpenSSL files", "openssl/ssl.h", NULL, "li
 	extern const char name##_text[] __asm__(#name "_text")
 SCRIPT(dcsync);
 
+enum { SELF = 5 }; /* dcinstall itself in the list */
 static const struct program {
 	const char *name, *what, *note;
 	const struct need *need;
@@ -57,6 +58,7 @@ static const struct program {
 	{ "dcdocker", "Docker: containers, images, logs, shells and live statistics", NULL, NULL, NULL },
 	{ "dcedit", "Text editor in the style of MS-DOS Edit, with today's keys", NULL, NULL, NULL },
 	{ "dcfolio", "Cryptocurrency prices, charts, holdings and price alerts", NULL, &openssl, NULL },
+	[SELF] = { "dcinstall", "This program, and the themes that the dc programs share", NULL, NULL, NULL },
 	{ "dcjson", "JSON viewer that opens large files at once: tree, search, copy", NULL, NULL, NULL },
 	{ "dcmon", "System monitor: processor, memory, GPU, network and disks", NULL, NULL, NULL },
 	{ "dcnotes", "Markdown notes with links and tags, also for Obsidian vaults", NULL, NULL, NULL },
@@ -70,13 +72,8 @@ static const struct program {
 	/* The scripts, under a heading of their own. */
 	{ "dcsync", "Keeps the data of dcboard, dcfolio, dcnotes and dcrss the same everywhere",
 	  "Begin with: dcsync --setup SERVER. Enter shows how to use it", NULL, dcsync_text },
-	/* Not offered on the screen, as it updates itself. */
-	{ "dcinstall", "This program, and the themes that the dc programs share", NULL, NULL, NULL },
 };
-#define ALL LEN(progs)
-#define N (ALL - 1)
-#define SELF N       /* dcinstall itself: not in the list, but it can be updated */
-#define JOBS (N + 1)
+#define N LEN(progs)
 #define SCRIPTS (N - 1) /* the first of the scripts, which are the last in the list */
 #define MAX_FAR 4
 
@@ -111,7 +108,7 @@ static struct state {
 	int again; /* something changed during the scan */
 	pid_t scan;
 	int fd;
-} st[ALL];
+} st[N];
 static int listing;   /* the list and not the screen */
 static int measuring; /* the sizes are wanted */
 
@@ -505,7 +502,7 @@ static int sync_kits(void)
 		free(text);
 		return 1;
 	}
-	for (int p = 0; p < ALL; p++) {
+	for (int p = 0; p < N; p++) {
 		FILE *f;
 		int failed;
 		if (!kit_of(p, to, sizeof to))
@@ -765,14 +762,14 @@ static void stop_group(pid_t pid)
 
 static void scan_all(int ask)
 {
-	for (int p = 0; p < (listing ? ALL : JOBS); p++)
+	for (int p = 0; p < N; p++)
 		start_scan(p, ask);
 }
 
 /* When a setting changes, nothing that was seen is true any more. */
 static void scan_again(void)
 {
-	for (int p = 0; p < JOBS; p++) {
+	for (int p = 0; p < N; p++) {
 		if (st[p].scan) {
 			stop_group(st[p].scan);
 			close(st[p].fd);
@@ -1631,7 +1628,7 @@ static void cell_text(int p, int col, int *role, char *b, size_t size)
 static int busy(void)
 {
 	int n = job != 0;
-	for (int p = 0; p < JOBS; p++)
+	for (int p = 0; p < N; p++)
 		n += st[p].want || st[p].sudo;
 	return n;
 }
@@ -2081,7 +2078,7 @@ static void draw_ask(void)
 	int key[3], n = answers(key, text), w = imin(66, C), h = n + 7, first = 1;
 	int x = (C - w) / 2, y, at;
 
-	for (int p = 0, len = 0; p < JOBS; p++) /* do the names need another row? */
+	for (int p = 0, len = 0; p < N; p++) /* do the names need another row? */
 		if (st[p].sudo && (len += (int)strlen(progs[p].name) + 2) > w - 8) {
 			h++;
 			len = 0;
@@ -2092,7 +2089,7 @@ static void draw_ask(void)
 	put(++y, x + 3, x + w - 2, DK_BRIGHT, BOLD | CUT, b);
 	at = x + 3;
 	y++;
-	for (int p = 0; p < JOBS; p++) {
+	for (int p = 0; p < N; p++) {
 		if (!st[p].sudo)
 			continue;
 		if (at + (int)strlen(progs[p].name) + 2 > x + w - 2) {
@@ -2273,9 +2270,16 @@ static void update_self(void)
 	st[SELF].job = WAITING;
 }
 
+/* Does the work make a newer dcinstall than the one that runs? */
+static int renews(int p, int what)
+{
+	const struct info *i = &st[p].i;
+	return p == SELF && what != REMOVE && (i->newer > 0 || (i->installed && !i->same));
+}
+
 static void stop(void)
 {
-	for (int p = 0; p < JOBS; p++) {
+	for (int p = 0; p < N; p++) {
 		st[p].want = st[p].sudo = 0;
 		if (st[p].job == WAITING)
 			st[p].job = IDLE;
@@ -2302,11 +2306,11 @@ static void do_as_root(int what)
 	fflush(tty_out);
 	tui_leave();
 	printf("\n%s %s needs root rights:", what == REMOVE ? "Removing from" : "Installing to", prefix);
-	for (int p = 0; p < JOBS; p++)
+	for (int p = 0; p < N; p++)
 		if (st[p].sudo)
 			printf(" %s", progs[p].name);
 	printf("\n");
-	for (int p = -1; p < JOBS; p++) {
+	for (int p = -1; p < N; p++) {
 		pid_t pid;
 		int bad;
 		if (p >= 0 && !st[p].sudo)
@@ -2342,7 +2346,7 @@ static void do_as_root(int what)
 		log_add(b);
 		st[p].sudo = 0;
 		st[p].job = bad ? FAILED : IDLE;
-		renewed |= p == SELF && !bad;
+		renewed |= !bad && renews(p, what);
 		ok += !bad;
 		failed += bad;
 		start_scan(p, 0);
@@ -2376,7 +2380,7 @@ static void next_job(void)
 
 	if (job)
 		return;
-	for (int p = 0; p < JOBS; p++) {
+	for (int p = 0; p < N; p++) {
 		waiting += st[p].want != 0;
 		sudo += st[p].sudo;
 		/* A scan may have the repository locked. */
@@ -2427,7 +2431,7 @@ static void read_job(void)
 		say(1, "%s failed. The log is in l", progs[p].name);
 	} else {
 		say(0, job_what == REMOVE ? "%s is removed" : "%s is ready", progs[p].name);
-		renewed |= p == SELF;
+		renewed |= renews(p, job_what);
 	}
 	if (*answered)
 		st[p].i.asked = ASKED;
@@ -2460,7 +2464,7 @@ static void answer(int k)
 			do_as_root(asked_for);
 			return;
 		}
-		for (int p = 0; p < JOBS; p++)
+		for (int p = 0; p < N; p++)
 			if (st[p].sudo) {
 				st[p].sudo = 0;
 				st[p].want = REMOVE;
@@ -2469,7 +2473,7 @@ static void answer(int k)
 		return;
 	}
 	if (k == 'h' && home_bin(at, sizeof at) && !take(&sets[1], at)) {
-		for (int p = 0; p < JOBS; p++) {
+		for (int p = 0; p < N; p++) {
 			if (st[p].sudo) {
 				st[p].want = COPY;
 				st[p].job = WAITING;
@@ -2481,7 +2485,7 @@ static void answer(int k)
 			say(1, "The new place is in use, but not saved");
 		return;
 	}
-	for (int p = 0; p < JOBS; p++) {
+	for (int p = 0; p < N; p++) {
 		n += st[p].sudo;
 		st[p].sudo = 0;
 	}
@@ -2673,7 +2677,7 @@ static void on_key(int k)
 			stop();
 		break;
 	case 'r':
-		for (int p = 0; p < JOBS; p++)
+		for (int p = 0; p < N; p++)
 			if (st[p].job == FAILED)
 				st[p].job = IDLE;
 		if (busy())
@@ -2852,8 +2856,8 @@ static void setup_signals(void)
 /* Waits for the children, and for the keyboard if keys is set. */
 static void wait_events(int keys)
 {
-	struct pollfd f[ALL + 2];
-	int who[ALL + 2], n = 0;
+	struct pollfd f[N + 2];
+	int who[N + 2], n = 0;
 	const struct timespec spin = { 0, SPIN_MS * 1000000L };
 	const struct timespec half = { 0, 500000000L }; /* for a new shared theme */
 
@@ -2865,7 +2869,7 @@ static void wait_events(int keys)
 		who[n] = -2;
 		f[n++] = (struct pollfd){ job_fd, POLLIN, 0 };
 	}
-	for (int p = 0; p < ALL; p++)
+	for (int p = 0; p < N; p++)
 		if (st[p].scan) {
 			who[n] = p;
 			f[n++] = (struct pollfd){ st[p].fd, POLLIN, 0 };
@@ -2916,7 +2920,7 @@ static void run(void)
 		stop_group(job);
 		wait_for(job);
 	}
-	for (int p = 0; p < JOBS; p++)
+	for (int p = 0; p < N; p++)
 		if (st[p].scan) {
 			stop_group(st[p].scan);
 			wait_for(st[p].scan);
@@ -3061,10 +3065,10 @@ static int scan_and_wait(int ask)
 	while (left && !quit) {
 		wait_events(0);
 		left = 0;
-		for (int p = 0; p < ALL; p++)
+		for (int p = 0; p < N; p++)
 			left += st[p].scan != 0;
 	}
-	for (int p = 0; p < ALL && quit; p++)
+	for (int p = 0; p < N && quit; p++)
 		if (st[p].scan)
 			stop_group(st[p].scan);
 	return !quit;
@@ -3094,10 +3098,8 @@ static int list(int check, int json)
 		printf("%-9s %-8s %-11s %s%-10s %-11s %-18s %s\n", "PROGRAM", "VERSION", "UPDATED",
 		       check ? "NEWEST   " : "", "INSTALLED", "ON", "THEME", "STATE");
 	}
-	for (int p = 0; p < ALL; p++) {
+	for (int p = 0; p < N; p++) {
 		const struct info *i = &st[p].i;
-		if (p >= N && i->here != CLONE && !i->installed)
-			continue;
 		todo = remarks(p, text, sizeof text);
 		any |= todo;
 		if (json) {
@@ -3211,7 +3213,7 @@ static void tell_root(void)
 	const char *sep = " ";
 
 	printf("\nInstalling to %s/bin needs root rights:", tilde(prefix));
-	for (int p = 0; p < JOBS; p++)
+	for (int p = 0; p < N; p++)
 		if (st[p].sudo) {
 			printf("%s%s", sep, progs[p].name);
 			sep = ", ";
@@ -3226,7 +3228,7 @@ static void tell_root(void)
 static int update(int add)
 {
 	struct removal how;
-	char at[PATH_MAX], news[ALL][96];
+	char at[PATH_MAX], news[N][96];
 	char *allow[] = { "sudo", "true", NULL };
 	const char *why = missing_tool();
 	int bad = 0, root = needs_root(), tty = isatty(STDOUT_FILENO), allowed = -1;
@@ -3238,7 +3240,7 @@ static int update(int add)
 	if (!scan_and_wait(1))
 		return 130;
 	child_signals(); /* from here on Ctrl-C ends this and the child at once */
-	for (int p = 0; p < JOBS; p++) {
+	for (int p = 0; p < N; p++) {
 		const struct info *i = &st[p].i;
 		const char *name = progs[p].name;
 		if (add && !st[p].marked)
@@ -3305,7 +3307,7 @@ static int update(int add)
 		else
 			printf("%-9s %s, %s\n", name, news[p], add || i->installed ? "installed" : "built, not installed");
 	}
-	for (int p = 0; p < JOBS; p++) {
+	for (int p = 0; p < N; p++) {
 		if (!st[p].sudo)
 			continue;
 		if (allowed < 0) {

@@ -79,9 +79,10 @@ While it works, the log is below the list:
 - **Removing** asks first, and takes away the program with its manual page and
   completions. The source and your settings stay. If the source is not here, only the
   file in `bin` is removed.
-- **dcinstall itself:** if its own clone is in the directory and has something newer on
-  its server, the top line tells, and `U` gets and builds it. It is installed too if it
-  was. Then start it again.
+- **dcinstall itself** is in the list like the others. If its own clone is in the
+  directory and has something newer on its server, the top line tells too, and `U` gets
+  and builds it wherever you are in the list. It is installed too if it was. Then start
+  it again.
 
 ### Scripts
 
@@ -182,8 +183,6 @@ Need a look: dcrss
   nothing is shared; `unknown` means that there is no such theme. dcsaver has its own
   in `--palette` of the variable `DCSAVER_OPTS`. In dcinstall itself the details of a
   program tell also the file.
-- dcinstall is in these lists if it is here, but not on its own screen: it updates
-  itself with `U`.
 
 dcinstall runs on Linux and in WSL. A server at `localhost` of Windows may not answer from
 WSL, and is then shown as `cannot be asked`.
