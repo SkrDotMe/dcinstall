@@ -32,7 +32,7 @@ of the program's own directories in `~/.local/share`, `~/.cache`, `~/.local/stat
 |---|---|
 | `Space`, `a` | select a program, all or none |
 | `u` | select those that have something newer |
-| `Enter` | what an update changes |
+| `Enter` | what an update changes, or how to use a script |
 | `g` | get the newest and build it |
 | `i` | the same, and install it |
 | `Del`, `D` | remove an installed program |
@@ -82,6 +82,44 @@ While it works, the log is below the list:
 - **dcinstall itself:** if its own clone is in the directory and has something newer on
   its server, the top line tells, and `U` gets and builds it. It is installed too if it
   was. Then start it again.
+
+### Scripts
+
+Below the programs are the scripts, under a heading of their own. They are inside
+dcinstall, so they need no source or server: `i` installs one, `Del` removes it, and
+`Enter` shows how to use it. A new version of a script comes with a new dcinstall;
+update that first, and then the script is among those that `u` selects.
+
+**dcsync** keeps the data of dcboard, dcfolio, dcnotes and dcrss the same on all your
+machines. It fetches the data from your own server, runs the program here, and saves
+the changes to the server when the program ends. Nothing runs on the server: the data
+goes over SSH to a folder there, with git.
+
+On every machine, beginning with the one that has the right data:
+
+```sh
+dcinstall --install dcsync
+ssh-copy-id SERVER           # so that no password is asked
+dcsync --setup SERVER        # makes the folder dcsync on the server
+dcsync --sync                # sends the data, or gets it
+dcsync --dcos                # dcos starts these programs through dcsync from now on
+```
+
+Without dcos, start a program with `dcsync dcnotes`.
+
+- The machine and the server need git, and dcrss needs python3 to combine what you have
+  read on two machines.
+- Without a connection the programs work as usual, and the changes are saved the next time.
+- If two machines have changed the same program, the changes are combined. Of the same
+  note both versions stay.
+- Data moves only when a program starts and ends. If you leave dcos running detached,
+  `dcsync --sync` saves what has changed.
+- If a machine has data of its own when it joins, that is moved to
+  `~/.local/share/dcsync`, and the data of the server is taken.
+- The server keeps old versions, also of what you remove, and the files are not
+  encrypted there.
+
+`dcsync --help` tells the rest.
 
 ### Without the screen
 

@@ -7,7 +7,9 @@
  *   - a scan of each program looks at its directory, its server and what is
  *     installed, and sends a struct info through a pipe
  *   - a job, one at a time, gets and builds a program; its output is the log
- * Only "make install", and what removes a program, is run with sudo, and only if
+ * The scripts are in this program itself, so they are only written to a file and
+ * copied from there.
+ * Only "make install", the copying of a script, and what removes a program, is run with sudo, and only if
  * the target needs it. sudo asks for the password by itself: it never goes
  * through this program.
  */
@@ -29,7 +31,7 @@
 #define DCKIT_IMPLEMENTATION
 #include "dckit.h"
 
-#define VERSION "0.10.1"
+#define VERSION "0.11.0"
 #define SERVER "https://github.com/SkrDotMe"
 #define LEN(a) ((int)(sizeof(a) / sizeof *(a)))
 
@@ -38,35 +40,47 @@ struct need { const char *what, *header, *tool, *apt, *dnf; };
 static const struct need openssl = { "OpenSSL files", "openssl/ssl.h", NULL, "libssl-dev", "openssl-devel" },
 	curl = { "curl, to get the data", NULL, "curl", "curl", "curl" };
 
+/* The scripts are in the program, so that they are at hand without a source. */
+#define SCRIPT(name) \
+	__asm__(".pushsection .rodata\n" #name "_text: .incbin \"scripts/" #name "\"\n" \
+	        ".byte 0\n.popsection\n"); \
+	extern const char name##_text[] __asm__(#name "_text")
+SCRIPT(dcsync);
+
 static const struct program {
 	const char *name, *what, *note;
 	const struct need *need;
+	const char *script; /* its text, if it is one */
 } progs[] = {
-	{ "dcamp", "Music player: MP3, Opus, Vorbis, FLAC, playlists and visualizers", NULL, NULL },
-	{ "dcboard", "Task board with a clock: columns, estimates, weeks and reports", NULL, NULL },
-	{ "dcdocker", "Docker: containers, images, logs, shells and live statistics", NULL, NULL },
-	{ "dcedit", "Text editor in the style of MS-DOS Edit, with today's keys", NULL, NULL },
-	{ "dcfolio", "Cryptocurrency prices, charts, holdings and price alerts", NULL, &openssl },
-	{ "dcjson", "JSON viewer that opens large files at once: tree, search, copy", NULL, NULL },
-	{ "dcmon", "System monitor: processor, memory, GPU, network and disks", NULL, NULL },
-	{ "dcnotes", "Markdown notes with links and tags, also for Obsidian vaults", NULL, NULL },
-	{ "dcos", "The other dc programs in one window, with your files beside them", NULL, NULL },
+	{ "dcamp", "Music player: MP3, Opus, Vorbis, FLAC, playlists and visualizers", NULL, NULL, NULL },
+	{ "dcboard", "Task board with a clock: columns, estimates, weeks and reports", NULL, NULL, NULL },
+	{ "dcdocker", "Docker: containers, images, logs, shells and live statistics", NULL, NULL, NULL },
+	{ "dcedit", "Text editor in the style of MS-DOS Edit, with today's keys", NULL, NULL, NULL },
+	{ "dcfolio", "Cryptocurrency prices, charts, holdings and price alerts", NULL, &openssl, NULL },
+	{ "dcjson", "JSON viewer that opens large files at once: tree, search, copy", NULL, NULL, NULL },
+	{ "dcmon", "System monitor: processor, memory, GPU, network and disks", NULL, NULL, NULL },
+	{ "dcnotes", "Markdown notes with links and tags, also for Obsidian vaults", NULL, NULL, NULL },
+	{ "dcos", "The other dc programs in one window, with your files beside them", NULL, NULL, NULL },
 	{ "dcprobe", "Network traffic: which program talks with whom, in plain words",
-	  "Needs root rights when it watches the network", NULL },
-	{ "dcrss", "RSS and Atom reader that loads full articles from the web", NULL, &openssl },
-	{ "dcsaver", "Screensaver: host name, text or a clock in animated themes", NULL, NULL },
-	{ "dctop", "Processes by program on a timeline that can be rewound", NULL, NULL },
-	{ "dcwar", "Statistics on Russia's war of aggression against Ukraine", NULL, &curl },
+	  "Needs root rights when it watches the network", NULL, NULL },
+	{ "dcrss", "RSS and Atom reader that loads full articles from the web", NULL, &openssl, NULL },
+	{ "dcsaver", "Screensaver: host name, text or a clock in animated themes", NULL, NULL, NULL },
+	{ "dctop", "Processes by program on a timeline that can be rewound", NULL, NULL, NULL },
+	{ "dcwar", "Statistics on Russia's war of aggression against Ukraine", NULL, &curl, NULL },
+	/* The scripts, under a heading of their own. */
+	{ "dcsync", "Keeps the data of dcboard, dcfolio, dcnotes and dcrss the same everywhere",
+	  "Begin with: dcsync --setup SERVER. Enter shows how to use it", NULL, dcsync_text },
 	/* Not offered on the screen, as it updates itself. */
-	{ "dcinstall", "This program, and the themes that the dc programs share", NULL, NULL },
+	{ "dcinstall", "This program, and the themes that the dc programs share", NULL, NULL, NULL },
 };
 #define ALL LEN(progs)
 #define N (ALL - 1)
 #define SELF N       /* dcinstall itself: not in the list, but it can be updated */
 #define JOBS (N + 1)
+#define SCRIPTS (N - 1) /* the first of the scripts, which are the last in the list */
 #define MAX_FAR 4
 
-enum { NOTHING, CLONE, OTHER };             /* what is in the directory */
+enum { NOTHING, CLONE, OTHER, INSIDE };     /* what is in the directory; INSIDE: a script */
 enum { UNASKED, ASKED, NO_ANSWER };         /* the server */
 enum { GET = 1, INSTALL, COPY, REMOVE };    /* what is wanted; COPY: install as it is */
 enum { IDLE, WAITING, RUNNING, FAILED };    /* the last job */
@@ -286,8 +300,14 @@ static const char *missing_tool(void)
 static void place(int p, char *out, size_t size)
 {
 	static const char *const was[][2] = { { "dcfolio", "dctick" }, { "dcinstall", "dckit" } };
+	const char *x = getenv("XDG_CACHE_HOME"), *home = getenv("HOME");
 	char old[PATH_MAX];
 
+	if (progs[p].script) { /* where it is written to be installed */
+		int given = x && *x == '/';
+		fmt(out, size, "%s%s/dcinstall", given ? x : home ? home : "", given ? "" : "/.cache");
+		return;
+	}
 	fmt(out, size, "%s/%s", dir, progs[p].name);
 	if (!access(out, F_OK))
 		return;
@@ -384,6 +404,16 @@ static void find_built(int p, const char *at, char *out, size_t size)
 		fmt(out, size, "%s/build/%s", at, progs[p].name);
 }
 
+/* Is a file the same as the script? */
+static int same_script(int p, const char *path)
+{
+	size_t len;
+	char *text = dk_read(path, &len, NULL);
+	int same = text && len == strlen(progs[p].script) && !memcmp(text, progs[p].script, len);
+	free(text);
+	return same;
+}
+
 static void look_installed(int p, char *at, struct info *i)
 {
 	char bin[PATH_MAX], made[PATH_MAX + 64], b[1024];
@@ -401,6 +431,10 @@ static void look_installed(int p, char *at, struct info *i)
 		strftime(i->inst_date, sizeof i->inst_date, "%Y-%m-%d", &t);
 	if (!capture(ask, b, sizeof b, 0, 3))
 		find_version(i->inst_version, sizeof i->inst_version, b);
+	if (progs[p].script) {
+		i->same = same_script(p, bin);
+		return;
+	}
 	find_built(p, at, made, sizeof made);
 	i->same = same_files(bin, made);
 }
@@ -606,6 +640,18 @@ static void scan(int p, int ask, int fd)
 	place(p, at, sizeof at);
 	look_installed(p, at, &i);
 	i.missing = missing(p);
+	if (progs[p].script) {
+		const char *v = strstr(progs[p].script, "\nVERSION=");
+		i.here = INSIDE;
+		i.asked = ASKED;
+		find_version(i.version, sizeof i.version, v ? v : "");
+		/* One that is newer than this dcinstall is left alone. */
+		if (i.installed && !i.same && strverscmp(i.inst_version, i.version) <= 0) {
+			i.newer = 1;
+			fmt(i.next, sizeof i.next, "%s", i.version);
+		}
+		goto send;
+	}
 	fmt(path, sizeof path, "%s/.git", at);
 	if (access(path, F_OK)) {
 		i.here = is_empty(at) ? NOTHING : OTHER;
@@ -806,6 +852,61 @@ static void how_to_remove(int p, struct removal *r)
 		memcpy(r->argv, rm, sizeof rm);
 }
 
+/* The command that installs what is built, after 'sudo' as above. A script has no
+ * makefile. */
+static void how_to_install(int p, struct removal *r)
+{
+	char *make[] = { "sudo", "make", "-C", r->at, "install", r->pre, NULL };
+	char *copy[] = { "sudo", "install", "-Dm755", r->pre, r->bin, NULL };
+
+	place(p, r->at, sizeof r->at);
+	fmt(r->bin, sizeof r->bin, "%s/bin/%s", prefix, progs[p].name);
+	if (progs[p].script) {
+		fmt(r->pre, sizeof r->pre, "%s/%s", r->at, progs[p].name);
+		memcpy(r->argv, copy, sizeof copy);
+	} else {
+		fmt(r->pre, sizeof r->pre, "PREFIX=%s", prefix);
+		memcpy(r->argv, make, sizeof make);
+	}
+}
+
+/* Writes a script to a file, and copies it from there. */
+static int work_script(int p, int install)
+{
+	struct removal to;
+	char path[PATH_MAX + 64], tmp[PATH_MAX + 80];
+	size_t len = strlen(progs[p].script);
+	FILE *f;
+	int bad;
+
+	*phase = BUILDING;
+	place(p, path, sizeof path);
+	for (char *c = path + 1; *c; c++)
+		if (*c == '/') {
+			*c = 0;
+			mkdir(path, 0700);
+			*c = '/';
+		}
+	mkdir(path, 0700);
+	fmt(path + strlen(path), sizeof path - strlen(path), "/%s", progs[p].name);
+	fmt(tmp, sizeof tmp, "%s.new", path);
+	unlink(tmp);
+	f = fopen(tmp, "wxe");
+	bad = !f || fwrite(progs[p].script, 1, len, f) != len;
+	bad |= f && (fchmod(fileno(f), 0755) != 0);
+	bad |= f && fclose(f);
+	if (bad || rename(tmp, path)) {
+		printf("%s: %s\n", path, strerror(errno));
+		return 1;
+	}
+	printf("%s is written to %s\n", progs[p].name, path);
+	if (!install)
+		return 0;
+	*phase = INSTALLING;
+	how_to_install(p, &to);
+	return step(to.argv + 1) != 0;
+}
+
 static int work(int p, int what)
 {
 	struct removal gone;
@@ -830,6 +931,8 @@ static int work(int p, int what)
 		how_to_remove(p, &gone);
 		return step(gone.argv + 1) != 0;
 	}
+	if (progs[p].script)
+		return work_script(p, install);
 	*phase = GETTING;
 	fmt(b, sizeof b, "%s/.git", at);
 	if (what == COPY) {
@@ -1347,6 +1450,12 @@ static const char *state_of(int p, int *role, char *b, size_t size)
 		return "looking…";
 	if (i->here == NOTHING)
 		return i->installed ? "installed, no source here" : "not here";
+	if (i->here == INSIDE) {
+		if (!i->installed)
+			return "not installed";
+		*role = i->same ? DK_GOOD : DK_WARN;
+		return i->same ? "up to date" : i->newer ? "update" : "newer one installed";
+	}
 	*role = DK_WARN;
 	if (i->here == OTHER)
 		return "not a git clone";
@@ -1581,10 +1690,19 @@ static void draw_doing(int y, int x, int end, int attr, const char *s)
 	draw_spinner(y, x + n + 1, attr);
 }
 
+/* So many programs fit in the list, when a line is left for the heading. */
+static int rows(void) { return imax(1, (list_h - 1) / row_h); }
+
+/* The line where a program is in the list. */
+static int line_of(int p)
+{
+	return list_y + (p - top) * row_h + (p >= SCRIPTS && top <= SCRIPTS);
+}
+
 static void draw_list(void)
 {
 	char b[160];
-	int x, role, y = list_y;
+	int x, role, p, y = list_y;
 
 	x = 6;
 	for (int c = 0; c < LEN(cols); c++) {
@@ -1593,8 +1711,10 @@ static void draw_list(void)
 		put(y - 1, x, x + cols[c].w - 1, DK_DIM, 0, cols[c].name);
 		x += cols[c].w;
 	}
-	for (int p = top; p < N && y + row_h <= list_y + list_h; p++, y += row_h) {
+	for (p = top; p < N && (y = line_of(p)) + row_h <= list_y + list_h; p++) {
 		int on = p == sel, attr = on ? REV : 0;
+		if (p == SCRIPTS)
+			put(y - 1, 6, C, DK_DIM, 0, "SCRIPTS");
 		for (int k = 0; k < row_h; k++)
 			fill(y + k, 0, C, COL(on ? DK_SEL_BG : DK_BG));
 		if (on && !depth())
@@ -1620,7 +1740,7 @@ static void draw_list(void)
 	}
 	if (top)
 		put(list_y - 1, C - 2, C, DK_ACCENT, 0, "↑");
-	if (top + list_h / row_h < N)
+	if (p < N)
 		put(list_y + list_h, C - 2, C, DK_ACCENT, 0, "↓");
 }
 
@@ -1681,7 +1801,7 @@ static void draw_below(int y, int h)
 		    command_for(progs[sel].need->apt, progs[sel].need->dnf));
 		put(y++, 13, C - 1, DK_WARN, CUT, b);
 	}
-	if (progs[sel].note && !i->installed)
+	if (progs[sel].note && (!i->installed || progs[sel].script))
 		put(y++, 2, C - 1, DK_DIM, CUT, progs[sel].note);
 	if (i->here == CLONE) {
 		place(sel, at, sizeof at);
@@ -1691,7 +1811,7 @@ static void draw_below(int y, int h)
 		fmt(at, sizeof at, "%s/bin/%s", prefix, progs[sel].name);
 		put_path(y++, "Installed", at, i->inst_size);
 	}
-	if (i->installed || i->here == CLONE) {
+	if ((i->installed || i->here == CLONE) && !progs[sel].script) {
 		struct look l;
 		look_of(progs[sel].name, &l);
 		fmt(b, sizeof b, l.set == UNSET ? "%s" : l.set == SHARED ? "%s, shared" :
@@ -1705,7 +1825,7 @@ static void draw_below(int y, int h)
 		y++;
 	}
 	*b = 0;
-	if (i->newer)
+	if (i->newer && !progs[sel].script)
 		fmt(b, sizeof b, "The server has %d newer commit%s, the last from %s", i->newer,
 		    i->newer > 1 ? "s" : "", i->next_date);
 	else if (i->ahead)
@@ -1776,7 +1896,7 @@ static void draw_footer(void)
 		fmt(b, sizeof b, marks ? "install %d" : "install", marks);
 		x = hint(x, "i", b);
 		x = hint(x, "u", "updates");
-		x = hint(x, "Enter", "changes");
+		x = hint(x, "Enter", progs[sel].script ? "how to use" : "changes");
 		x = hint(x, "?", "help");
 		x = hint(x, "q", "quit");
 		x = hint(x, "l", "log");
@@ -1806,12 +1926,29 @@ static void read_changes(int p)
 	char at[PATH_MAX], remote[64], range[128], *save = NULL;
 	char *argv[] = { "git", "-C", at, "log", "--no-merges", "-n", "999", "--format=%cs %s", range, "--", NULL };
 
+	change_n = change_top = 0;
+	if (progs[p].script) { /* what it tells with --help, also before it is installed */
+		const char *from = strstr(progs[p].script, "<<'HELP'\n"), *l, *end;
+		size_t n;
+		from = from ? from + 9 : "";
+		end = strstr(from, "\nHELP\n");
+		n = end ? (size_t)(end - from) : 0;
+		if (n >= sizeof changes)
+			n = sizeof changes - 1;
+		memcpy(changes, from, n);
+		changes[n] = 0;
+		for (l = changes; l && change_n < LEN(change); l = l ? l + 1 : NULL) {
+			change[change_n++] = (char *)l;
+			if ((l = strchr(l, '\n')))
+				changes[l - changes] = 0;
+		}
+		return;
+	}
 	place(p, at, sizeof at);
 	fmt(range, sizeof range, "HEAD");
 	if (st[p].i.newer && find_remote(at, remote, sizeof remote))
 		fmt(range, sizeof range, "HEAD..refs/remotes/%s/main", remote);
 	capture(argv, changes, sizeof changes, 0, 10);
-	change_n = change_top = 0;
 	for (char *l = strtok_r(changes, "\n", &save); l && change_n < LEN(change); l = strtok_r(NULL, "\n", &save))
 		change[change_n++] = l;
 }
@@ -1822,6 +1959,15 @@ static void draw_changes(void)
 	char b[256];
 	int h = R - 5, x;
 
+	if (progs[sel].script) {
+		change_top = imax(0, imin(change_top, change_n - (R - 3)));
+		for (int k = 0; k < R - 3 && change_top + k < change_n; k++) {
+			const char *s = change[change_top + k];
+			int title = isupper((unsigned char)s[0]) && isupper((unsigned char)s[1]);
+			put(2 + k, 2, C - 1, title ? DK_ACCENT : DK_TEXT, CUT | (title ? BOLD : 0), s);
+		}
+		return;
+	}
 	fmt(b, sizeof b, "%s %s", progs[sel].name, i->version);
 	x = put(2, 2, C - 1, DK_BRIGHT, BOLD, b) + 2;
 	fmt(b, sizeof b, i->asked == ASKED ? "nothing newer on the server; the latest changes:" :
@@ -1848,7 +1994,7 @@ static void draw_help(void)
 	static const char *const text[][2] = {
 		{ "Space", "select a program; a all or none" },
 		{ "u", "select those that have something newer" },
-		{ "Enter", "what an update changes" },
+		{ "Enter", "what an update changes; how to use a script" },
 		{ "g", "get the newest and build it" },
 		{ "i", "the same, and install it" },
 		{ "Del, D", "remove an installed program" },
@@ -1991,7 +2137,7 @@ static void render(void)
 	fill(0, 0, C, COL(DK_PANEL));
 	below = put(0, 1, C, DK_ACCENT, BOLD, "dcinstall") + 2;
 	if (mode == M_LOG || mode == M_CHANGES) {
-		put(0, below, C, DK_DIM, 0, mode == M_LOG ? "log" : "changes");
+		put(0, below, C, DK_DIM, 0, mode == M_LOG ? "log" : progs[sel].script ? "how to use it" : "changes");
 	} else if (renewed) {
 		put(0, below, C, DK_GOOD, 0, "is updated: start it again");
 	} else if (self_newer()) {
@@ -2017,14 +2163,14 @@ static void render(void)
 	} else {
 		list_y = 7;
 		/* A row for the description of each, if there is room. */
-		row_h = R >= list_y + 2 * N + 7 ? 2 : 1;
-		below = imax(R >= 22 ? 6 : 4, R - 1 - list_y - N * row_h);
+		row_h = R >= list_y + 2 * N + 8 ? 2 : 1;
+		below = imax(R >= 22 ? 6 : 4, R - 1 - list_y - N * row_h - 1);
 		list_h = R - 1 - below - list_y;
 		if (sel < top)
 			top = sel;
-		if (sel >= top + list_h / row_h)
-			top = sel - list_h / row_h + 1;
-		top = imax(0, imin(top, N - list_h / row_h));
+		if (sel >= top + rows())
+			top = sel - rows() + 1;
+		top = imax(0, imin(top, N - rows()));
 		draw_settings();
 		draw_below(list_y + list_h, below);
 		draw_list();
@@ -2143,10 +2289,9 @@ static void stop(void)
 /* Installs or removes with sudo on the normal screen, where it can ask for a password. */
 static void do_as_root(int what)
 {
-	struct removal gone;
-	char at[PATH_MAX], pre[1100], b[128], line[PATH_MAX + 2048];
+	struct removal how;
+	char b[128], line[3 * PATH_MAX];
 	char *first[] = { "sudo", "-v", NULL };
-	char *put_in[] = { "sudo", "make", "-C", at, "install", pre, NULL }, **argv = put_in;
 	int ok = 0, failed = 0, allowed = 0;
 	struct sigaction ign, was_int, was_quit;
 
@@ -2156,7 +2301,6 @@ static void do_as_root(int what)
 	sigaction(SIGQUIT, &ign, &was_quit);
 	fflush(tty_out);
 	tui_leave();
-	fmt(pre, sizeof pre, "PREFIX=%s", prefix);
 	printf("\n%s %s needs root rights:", what == REMOVE ? "Removing from" : "Installing to", prefix);
 	for (int p = 0; p < JOBS; p++)
 		if (st[p].sudo)
@@ -2168,14 +2312,13 @@ static void do_as_root(int what)
 		if (p >= 0 && !st[p].sudo)
 			continue;
 		if (p >= 0) {
-			place(p, at, sizeof at);
-			if (what == REMOVE) {
-				how_to_remove(p, &gone);
-				argv = gone.argv;
-			}
+			if (what == REMOVE)
+				how_to_remove(p, &how);
+			else
+				how_to_install(p, &how);
 			fmt(line, sizeof line, "$");
-			for (int k = 0; argv[k]; k++)
-				fmt(line + strlen(line), sizeof line - strlen(line), " %s", argv[k]);
+			for (int k = 0; how.argv[k]; k++)
+				fmt(line + strlen(line), sizeof line - strlen(line), " %s", how.argv[k]);
 			printf("%s\n", line);
 			log_add(line);
 		}
@@ -2185,7 +2328,7 @@ static void do_as_root(int what)
 			pid = fork();
 			if (!pid) {
 				child_signals();
-				execvp("sudo", p < 0 ? first : argv);
+				execvp("sudo", p < 0 ? first : how.argv);
 				_exit(127);
 			}
 			bad = pid < 0 || wait_for(pid);
@@ -2481,7 +2624,7 @@ static void on_key(int k)
 		if (k == K_ESC || k == 'q' || k == '\r')
 			mode = M_LIST;
 		else
-			change_top = moved(change_top, k, R - 6, imax(0, change_n - (R - 5)));
+			change_top = moved(change_top, k, R - 6, imax(0, change_n - (R - (progs[sel].script ? 3 : 5))));
 		return;
 	}
 	switch (k) {
@@ -2518,7 +2661,7 @@ static void on_key(int k)
 	case 'D': case K_DEL: want_removed(); break;
 	case 'U': update_self(); break;
 	case '\r':
-		if (st[sel].i.here != CLONE || st[sel].i.unreadable) {
+		if (!progs[sel].script && (st[sel].i.here != CLONE || st[sel].i.unreadable)) {
 			say(1, "The source of %s is not here yet: get it with g", progs[sel].name);
 			break;
 		}
@@ -2552,13 +2695,13 @@ static void on_key(int k)
 		for (int i = 0; i < LEN(sets); i++)
 			if (k == sets[i].letter)
 				edit_setting(i);
-		sel = moved(sel, k, imax(1, list_h / row_h), N - 1);
+		sel = moved(sel, k, rows(), N - 1);
 	}
 }
 
 static void on_mouse(int b, int x, int y)
 {
-	int p = row_h ? top + (y - list_y) / row_h : 0;
+	int p = top;
 
 	if (b == 64 || b == 65) {
 		if (mode == M_LIST || mode == M_LOG || mode == M_CHANGES)
@@ -2582,7 +2725,9 @@ static void on_mouse(int b, int x, int y)
 	*notice = 0;
 	if (y >= 2 && y < 2 + LEN(sets))
 		edit_setting(y - 2);
-	if (y < list_y || y >= list_y + list_h || p >= N)
+	while (row_h && p < N && y >= line_of(p) + row_h)
+		p++;
+	if (!row_h || y < list_y || y >= list_y + list_h || p >= N || y < line_of(p))
 		return;
 	sel = p;
 	if (x < 5)
@@ -2860,6 +3005,7 @@ static void json_program(int p, int check, const char *text, int todo)
 	printf("    {\n      ");
 	json_pair("name", progs[p].name, ",\n      ");
 	json_pair("description", progs[p].what, ",\n      ");
+	json_pair("kind", progs[p].script ? "script" : "program", ",\n      ");
 	place(p, at, sizeof at);
 	json_pair("source", i->here == CLONE ? at : "", ",\n      ");
 	json_pair("branch", i->branch, ",\n      ");
@@ -2961,6 +3107,10 @@ static int list(int check, int json)
 			continue;
 		}
 		look_of(progs[p].name, &l);
+		if (progs[p].script) { /* it has no colors */
+			memset(&l, 0, sizeof l);
+			fmt(l.name, sizeof l.name, "-");
+		}
 		fmt(look, sizeof look, "%s%s", l.set == UNREAD ? "?" : l.name, l.unknown ? " unknown" :
 		    l.set == OWN ? " own" : l.set == LAST ? " last" : "");
 		if (l.set == OWN)
@@ -3075,9 +3225,9 @@ static void tell_root(void)
  * ones instead. Returns 1 if something could not be done. */
 static int update(int add)
 {
-	char at[PATH_MAX], pre[1100], news[ALL][96];
+	struct removal how;
+	char at[PATH_MAX], news[ALL][96];
 	char *allow[] = { "sudo", "true", NULL };
-	char *put_in[] = { "sudo", "make", "-C", at, "install", pre, NULL };
 	const char *why = missing_tool();
 	int bad = 0, root = needs_root(), tty = isatty(STDOUT_FILENO), allowed = -1;
 
@@ -3093,7 +3243,7 @@ static int update(int add)
 		const char *name = progs[p].name;
 		if (add && !st[p].marked)
 			continue;
-		if (i->here != CLONE && !add) {
+		if (i->here == INSIDE ? !add && !i->installed : i->here != CLONE && !add) {
 			if (i->installed)
 				printf("%-9s installed, but its source is not here\n", name);
 			continue;
@@ -3109,7 +3259,11 @@ static int update(int add)
 			bad = 1;
 			continue;
 		}
-		if (!i->newer && i->here == CLONE && (i->installed ? i->same : !add)) {
+		if (i->here == INSIDE && i->installed && !i->same && !i->newer) {
+			printf("%-9s left as it is: a newer one is installed\n", name);
+			continue;
+		}
+		if (!i->newer && i->here != NOTHING && (i->installed ? i->same : !add)) {
 			printf("%-9s up to date\n", name);
 			continue;
 		}
@@ -3131,13 +3285,15 @@ static int update(int add)
 			bad = 1;
 			continue;
 		}
-		if (i->newer)
+		if (i->here == INSIDE && i->newer && strcmp(i->inst_version, i->version))
+			fmt(news[p], sizeof news[p], "%s to %s", i->inst_version, i->version);
+		else if (i->here != INSIDE && i->newer)
 			fmt(news[p], sizeof news[p], "%s%s%s, %d commit%s", i->version,
 			    strcmp(i->version, i->next) ? " to " : "", strcmp(i->version, i->next) ? i->next : "",
 			    i->newer, i->newer > 1 ? "s" : "");
 		else
 			fmt(news[p], sizeof news[p], "%s", i->version);
-		if (i->here != CLONE) {
+		if (i->here == NOTHING) {
 			char date[12];
 			place(p, at, sizeof at);
 			look_at(at, "HEAD", news[p], 24, date, sizeof date);
@@ -3149,7 +3305,6 @@ static int update(int add)
 		else
 			printf("%-9s %s, %s\n", name, news[p], add || i->installed ? "installed" : "built, not installed");
 	}
-	fmt(pre, sizeof pre, "PREFIX=%s", prefix);
 	for (int p = 0; p < JOBS; p++) {
 		if (!st[p].sudo)
 			continue;
@@ -3159,8 +3314,8 @@ static int update(int add)
 				allowed = !run_plain(allow);
 			}
 		}
-		place(p, at, sizeof at);
-		if (!allowed || quietly(p, 0, put_in)) {
+		how_to_install(p, &how);
+		if (!allowed || quietly(p, 0, how.argv)) {
 			printf("%-9s built, but not installed: %s\n", progs[p].name,
 			       allowed ? "failed" : "no root rights");
 			bad = 1;
