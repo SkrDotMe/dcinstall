@@ -71,6 +71,7 @@ git -C "$T/work/dcwar" commit -qam broken && git -C "$T/work/dcwar" push -q orig
 cat > "$T/bin/sudo" <<X
 #!/bin/sh
 echo "\$*" >> "$T/sudo.log"
+[ "\$1" = true ] && echo '[sudo] password'
 [ -e "$T/refuse" ] && exit 1
 [ "\$1" = -v ] && exit 0
 chmod u+w "$T/root" && "\$@"; r=\$?; chmod u-w "$T/root"; exit \$r
@@ -301,10 +302,12 @@ git -C "$T/work/dctop" commit -qam broken && git -C "$T/work/dctop" push -q orig
 up; [ "$rc" = 1 ] || fail "--update of a broken one ended with $rc"
 said 'error:'; said '^dctop +failed$'
 if [ "$(id -u)" != 0 ]; then
-	mkdir -p "$T/root/bin" && cp "$T/usr/bin/dcmon" "$T/root/bin" && chmod u-w "$T/root"
-	release dcmon 1.2.0; touch "$T/refuse"
+	mkdir -p "$T/root/bin" && cp "$T/usr/bin/dcmon" "$T/usr/bin/dcjson" "$T/root/bin" && chmod u-w "$T/root"
+	release dcmon 1.2.0; release dcjson 1.2.0; touch "$T/refuse"
 	up "$T/root"; said '^dcmon +built, but not installed: no root rights'
-	rm "$T/refuse"; up "$T/root"; said '^dcmon +1\.2\.0, installed$'
+	grep -B1 '^\[sudo\] password$' "$T/out" | grep -qE "^Installing to $T/root/bin needs root rights: (dcmon, dcjson|dcjson, dcmon)\$" ||
+		{ fail "--update did not tell what sudo is for"; cat "$T/out"; }
+	rm "$T/refuse"; up "$T/root"; said '^dcmon +1\.2\.0, installed$'; said '^dcjson +1\.2\.0, installed$'
 	[ "$("$T/root/bin/dcmon")" = "dcmon 1.2.0" ] || fail "--update with sudo did not install"
 fi
 ;;
