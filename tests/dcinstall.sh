@@ -54,7 +54,7 @@ if [ $scene = options ]; then
 "$bin" --install dcmon nonsense 2>&1 | grep -q 'no program nonsense. There are dcamp' || fail "--install of an unknown program"
 "$bin" dcmon > /dev/null 2>&1; [ $? = 2 ] || fail "a program without --install"
 "$bin" -t nonsense --list > /dev/null 2>&1; [ $? = 2 ] || fail "unknown theme"
-[ "$("$bin" --list | grep -c '^dc')" = 16 ] || fail "number of programs"
+[ "$("$bin" --list | grep -c '^dc')" = 17 ] || fail "number of programs"
 # The settings of dcinst, as it was before.
 mkdir -p "$HOME/.config/dcinst" && echo 'prefix = /opt/old' > "$HOME/.config/dcinst/config"
 "$bin" --json | grep -q '"prefix": "/opt/old"' || fail "old settings are not used"
@@ -113,7 +113,7 @@ see 'dcmon +1\.0\.0 .* 1\.0\.0 .* up to date'
 see "Source +$T/src/dcmon "; see "Installed +$T/usr/bin/dcmon "
 [ -x "$T/usr/bin/dcmon" ] || fail "not installed"
 [ -e "$T/usr/bin/dcjson" ] && fail "installed too much"
-key End k i                        # dcwar cannot be built
+key End k k i                        # dcwar cannot be built
 see 'dcwar .* failed'
 key l; see 'error:'; key Escape
 # Something newer on the server.
@@ -145,7 +145,7 @@ start -d "$T/src" -p "$T/usr" -s "$T/server"
 see 'dctop .* not a git clone'
 see 'dcfolio +1\.0\.0'
 see 'dcjson .* update'
-key Home j j j j j j Space j Space End k k i
+key Home j j j j j j Space j Space End k k k i
 sleep 1
 key g; see 'dctop .* failed'
 key Home j j j j j j Space j Space g
@@ -164,7 +164,7 @@ if [ "$(id -u)" != 0 ]; then
 	touch "$T/refuse"
 	start -d "$T/src" -p "$T/root" -s "$T/server"
 	see 'needs root rights'; see 'dctop .* not here'
-	key End k k i; see '│ +Install to .*/root/bin\? +│'; see '│ +dctop +│'; see '┌─+┐'; see '└─+┘'
+	key End k k k i; see '│ +Install to .*/root/bin\? +│'; see '│ +dctop +│'; see '┌─+┐'; see '└─+┘'
 	[ -e "$T/sudo.log" ] && fail "sudo before the question"
 	tm capture-pane -p | grep -q 'instead' && fail "offers a directory that is not there"
 	key n; see '1 built, not installed'; see 'dctop .* built, not installed'
@@ -242,13 +242,13 @@ remove)
 printf 'dctop:\n\tcp /bin/true dctop\ninstall: dctop\n\tinstall -D dctop $(PREFIX)/bin/dctop\n\tinstall -Dm644 Makefile $(PREFIX)/share/man/man1/dctop.1\nuninstall:\n\t@rm -f $(PREFIX)/bin/dctop $(PREFIX)/share/man/man1/dctop.1\n' > "$T/work/dctop/Makefile"
 git -C "$T/work/dctop" commit -qam manual && git -C "$T/work/dctop" push -q origin main 2> /dev/null
 start -d "$T/src" -p "$T/usr" -s "$T/server"
-see 'dctop .* not here'; key Home j j j j j j Space j Space End k k Space i
+see 'dctop .* not here'; key Home j j j j j j Space j Space End k k k Space i
 see 'dctop .* up to date'; see 'dcmon .* up to date'; see 'dcjson .* up to date'
 [ -e "$T/usr/share/man/man1/dctop.1" ] || fail "no manual to remove"
 key Home DC; see 'Not in .*/usr/bin'
-key End k k DC; see 'Remove from .*/usr/bin\?'; see 'source and your settings stay'; key Enter   # No goes first
+key End k k k DC; see 'Remove from .*/usr/bin\?'; see 'source and your settings stay'; key Enter   # No goes first
 see 'Nothing was removed'; [ -x "$T/usr/bin/dctop" ] || fail "removed though the answer was no"
-key Home j j j j j j j Space End k k Space D; see 'dcmon, dctop'; key y
+key Home j j j j j j j Space End k k k Space D; see 'dcmon, dctop'; key y
 see 'dctop .* built, not installed'; see 'dcmon .* built, not installed'
 [ "$(cd "$T/usr" && find . -type f)" = ./bin/dcjson ] || fail "wrong files removed: $(cd "$T/usr" && find . -type f)"
 [ -d "$T/src/dcmon/.git" ] || fail "removed the source"

@@ -31,7 +31,7 @@
 #define DCKIT_IMPLEMENTATION
 #include "dckit.h"
 
-#define VERSION "0.12.0"
+#define VERSION "0.13.0"
 #define SERVER "https://github.com/SkrDotMe"
 #define LEN(a) ((int)(sizeof(a) / sizeof *(a)))
 
@@ -69,6 +69,7 @@ static const struct program {
 	{ "dcsaver", "Screensaver: host name, text or a clock in animated themes", NULL, NULL, NULL },
 	{ "dctop", "Processes by program on a timeline that can be rewound", NULL, NULL, NULL },
 	{ "dcwar", "Statistics on Russia's war of aggression against Ukraine", NULL, &curl, NULL },
+	{ "dczen", "Focus timer: a large clock, work and breaks, and the weeks", NULL, NULL, NULL },
 	/* The scripts, under a heading of their own. */
 	{ "dcsync", "Keeps the data of dcboard, dcfolio, dcnotes and dcrss the same everywhere",
 	  "Begin with: dcsync --setup SERVER. Enter shows how to use it", NULL, dcsync_text },
