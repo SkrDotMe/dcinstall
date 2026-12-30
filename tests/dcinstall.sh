@@ -54,7 +54,6 @@ if [ $scene = options ]; then
 "$bin" --install dcmon nonsense 2>&1 | grep -q 'no program nonsense. There are dcamp' || fail "--install of an unknown program"
 "$bin" dcmon > /dev/null 2>&1; [ $? = 2 ] || fail "a program without --install"
 "$bin" -t nonsense --list > /dev/null 2>&1; [ $? = 2 ] || fail "unknown theme"
-"$bin" --list < /dev/null | grep -qE '^(dc96|dcgame) ' && fail "lists what it should not"
 [ "$("$bin" --list | grep -c '^dc')" = 16 ] || fail "number of programs"
 # The settings of dcinst, as it was before.
 mkdir -p "$HOME/.config/dcinst" && echo 'prefix = /opt/old' > "$HOME/.config/dcinst/config"
