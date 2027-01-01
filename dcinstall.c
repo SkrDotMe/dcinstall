@@ -31,7 +31,7 @@
 #define DCKIT_IMPLEMENTATION
 #include "dckit.h"
 
-#define VERSION "0.13.0"
+#define VERSION "0.13.1"
 #define SERVER "https://github.com/SkrDotMe"
 #define LEN(a) ((int)(sizeof(a) / sizeof *(a)))
 
@@ -1672,8 +1672,7 @@ static void draw_spinner(int y, int x, int attr)
 		    COL(DK_ACCENT2), KEEP, attr | BOLD);
 }
 
-/* What is being done: a light goes over the word, and the spinner is in the place of
- * its last character, the three dots. */
+/* What is being done: a light goes over the word, which is without its three dots. */
 static void draw_doing(int y, int x, int end, int attr, const char *s)
 {
 	int n = (int)strcspn(s, "…"), lit = (int)(now_ms() / SPIN_MS % (n + 4));
@@ -1682,10 +1681,8 @@ static void draw_doing(int y, int x, int end, int attr, const char *s)
 	end = imin(end, C);
 	if (lit < n && x + lit < end - 1)
 		set(y, x + lit, (unsigned char)s[lit], COL(DK_BRIGHT), KEEP, attr | BOLD);
-	if (x + n + 1 >= end) /* a narrow window has only the light */
-		return;
-	set(y, x + n, ' ', COL(DK_ACCENT), KEEP, attr);
-	draw_spinner(y, x + n + 1, attr);
+	if (x + n < end)
+		set(y, x + n, ' ', COL(DK_ACCENT), KEEP, attr);
 }
 
 /* So many programs fit in the list, when a line is left for the heading. */

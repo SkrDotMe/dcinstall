@@ -229,8 +229,9 @@ see 'dcedit .* not here'; key j j j g; see 'dcedit .* building'
 spin() { tm capture-pane -p | grep -oE ' Log (⠋|⠙|⠹|⠸|⠼|⠴|⠦|⠧|⠇|⠏) '; }
 for i in 1 2 3 4; do spin; sleep 0.13; done | sort -u > "$T/spin"
 [ "$(wc -l < "$T/spin")" -ge 2 ] || fail "nothing turns beside Log"
-for i in 1 2 3 4; do tm capture-pane -p | grep -oE 'dcedit .* building (⠋|⠙|⠹|⠸|⠼|⠴|⠦|⠧|⠇|⠏)'; sleep 0.13; done | sort -u > "$T/spin"
-[ "$(wc -l < "$T/spin")" -ge 2 ] || fail "nothing turns beside building"
+see 'dcedit .* building *$'            # nothing turns here, but a light goes over the word
+for i in 1 2 3 4; do tm capture-pane -pe | grep 'dcedit.*b.*u.*i.*l.*d.*i.*n.*g'; sleep 0.13; done | sort -u > "$T/spin"
+[ "$(wc -l < "$T/spin")" -ge 2 ] || fail "no light goes over building"
 key l; see '^ dcinstall  log (⠋|⠙|⠹|⠸|⠼|⠴|⠦|⠧|⠇|⠏)'; key Escape
 key q; see 'Press q again'; key x; see 'Stopped'; spin && fail "still turns"; see 'dcedit .* not built *$'
 key g; see 'dcedit .* building'; key q; end
